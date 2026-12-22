@@ -1,0 +1,67 @@
+{
+  "type": "playback_state",
+  "status": "playing",
+  "item": {
+    "uri": "spotify:track:3YDvQHje2pEmeBe9r7WWeX",
+    "entity_type": "track",
+    "decorations": {
+      "identity": { "name": "Panjaa" },
+      "visual_identity": {
+        "cover": [
+          { "url": "https://i.scdn.co/image/ab67616d000048515c07ae75fb8e1064b9661dec", "size": "small" },
+          { "url": "https://i.scdn.co/image/ab67616d00001e025c07ae75fb8e1064b9661dec", "size": "default" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2735c07ae75fb8e1064b9661dec", "size": "large" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2735c07ae75fb8e1064b9661dec", "size": "xlarge" }
+        ]
+      },
+      "parent": {
+        "entity": {
+          "uri": "spotify:album:1bfMQJuVRZlV7sExj9X09X",
+          "entity_type": "album",
+          "decorations": { "identity": { "name": "Panjaa" } }
+        }
+      },
+      "creators": [
+        {
+          "entity": {
+            "uri": "spotify:artist:6AiX12wXdXFoGJ2vk8zBjy",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Yuvan Shankar Raja" } }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:4qVlHvud9UIJTJZsRL27kk",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Saraswati Putra Ramajogayya Sastry" } }
+          }
+        }
+      ],
+      "playback": { "duration_ms": 214742, "content_ratings": [] }
+    }
+  },
+  "audio_quality": { "tier": "high", "source_bit_depth": null },
+  "context": {
+    "uri": "spotify:track:26fgK9xSG23LeMShACGzrj",
+    "entity_type": "track",
+    "decorations": {}
+  },
+  "position": { "position_ms": 169763, "timestamp_ms": 1797955938919, "speed": 1 },
+  "volume": 50,
+  "is_active": true,
+  "options": {
+    "shuffle": false,
+    "repeat": "off",
+    "playback_speed": 1,
+    "modes": { "context_enhancement": "NONE" }
+  },
+  "available_actions": {
+    "add_to_queue": {},
+    "pause": {},
+    "seek": {},
+    "seek_backward": { "step_ms": 15000 },
+    "seek_forward": { "step_ms": 15000 },
+    "skip_next": {},
+    "skip_prev": {}
+  }
+}

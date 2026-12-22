@@ -1,0 +1,79 @@
+{
+  "type": "queue_changed",
+  "previous": [
+    {
+      "uid": "65643237353333363936373533666236386131366538643137333039363764356262333763663266",
+      "source": "autoplay",
+      "item": {
+        "uri": "spotify:track:3YDvQHje2pEmeBe9r7WWeX",
+        "entity_type": "track",
+        "decorations": {
+          "identity": { "name": "Panjaa" },
+          "visual_identity": {
+            "cover": [
+              { "url": "https://i.scdn.co/image/ab67616d000048515c07ae75fb8e1064b9661dec", "size": "small" },
+              { "url": "https://i.scdn.co/image/ab67616d00001e025c07ae75fb8e1064b9661dec", "size": "default" },
+              { "url": "https://i.scdn.co/image/ab67616d0000b2735c07ae75fb8e1064b9661dec", "size": "large" },
+              { "url": "https://i.scdn.co/image/ab67616d0000b2735c07ae75fb8e1064b9661dec", "size": "xlarge" }
+            ]
+          },
+          "parent": {
+            "entity": {
+              "uri": "spotify:album:1bfMQJuVRZlV7sExj9X09X",
+              "entity_type": "album",
+              "decorations": { "identity": { "name": "Panjaa" } }
+            }
+          },
+          "creators": [
+            {
+              "entity": {
+                "uri": "spotify:artist:6AiX12wXdXFoGJ2vk8zBjy",
+                "entity_type": "artist",
+                "decorations": { "identity": { "name": "Yuvan Shankar Raja" } }
+              }
+            }
+          ],
+          "playback": { "duration_ms": 215000, "content_ratings": [] }
+        }
+      }
+    }
+  ],
+  "upcoming": [
+    {
+      "uid": "34323638343530316130376337633237356531636364666135636339623666306330316438633134",
+      "source": "autoplay",
+      "item": {
+        "uri": "spotify:track:0WFRytC2URiGkns4pakRsQ",
+        "entity_type": "track",
+        "decorations": {
+          "identity": { "name": "Jalsa Jalsa" },
+          "visual_identity": {
+            "cover": [
+              { "url": "https://i.scdn.co/image/ab67616d0000485192ef0562f2ecb23e97950cdb", "size": "small" },
+              { "url": "https://i.scdn.co/image/ab67616d00001e0292ef0562f2ecb23e97950cdb", "size": "default" },
+              { "url": "https://i.scdn.co/image/ab67616d0000b27392ef0562f2ecb23e97950cdb", "size": "large" },
+              { "url": "https://i.scdn.co/image/ab67616d0000b27392ef0562f2ecb23e97950cdb", "size": "xlarge" }
+            ]
+          },
+          "parent": {
+            "entity": {
+              "uri": "spotify:album:4KNR5sMQfxxL35Ob0kfBAo",
+              "entity_type": "album",
+              "decorations": { "identity": { "name": "Jalsa" } }
+            }
+          },
+          "creators": [
+            {
+              "entity": {
+                "uri": "spotify:artist:5sSzCxHtgL82pYDvx2QyEU",
+                "entity_type": "artist",
+                "decorations": { "identity": { "name": "Devi Sri Prasad" } }
+              }
+            }
+          ],
+          "playback": { "duration_ms": 258000, "content_ratings": [] }
+        }
+      }
+    }
+  ]
+}

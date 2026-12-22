@@ -1,0 +1,133 @@
+{
+  "type": "playback_state",
+  "status": "playing",
+  "item": {
+    "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+    "entity_type": "track",
+    "decorations": {
+      "identity": {
+        "name": "Shivametthara Jangama - From \"Dada\""
+      },
+      "visual_identity": {
+        "cover": [
+          {
+            "url": "https://i.scdn.co/image/ab67616d000048515b5f43ceeb7ac802a7df73f8",
+            "size": "small"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d00001e025b5f43ceeb7ac802a7df73f8",
+            "size": "default"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+            "size": "large"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+            "size": "xlarge"
+          }
+        ]
+      },
+      "parent": {
+        "entity": {
+          "uri": "spotify:album:5QxUhSTTwmQ6Tz649WAMcx",
+          "entity_type": "album",
+          "decorations": {
+            "identity": {
+              "name": "Shivametthara Jangama (From \"Dada\")"
+            }
+          }
+        }
+      },
+      "creators": [
+        {
+          "entity": {
+            "uri": "spotify:artist:2FgHPfRprDaylrSRVf1UlN",
+            "entity_type": "artist",
+            "decorations": {
+              "identity": {
+                "name": "Thaman S"
+              }
+            }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:3onQjdKtimcLmb0IXJ2eq0",
+            "entity_type": "artist",
+            "decorations": {
+              "identity": {
+                "name": "Kareemulla"
+              }
+            }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:06V3WlbxMpgl639AJoFH7C",
+            "entity_type": "artist",
+            "decorations": {
+              "identity": {
+                "name": "Sri Krishna"
+              }
+            }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:576GMrbKBURxmaLAJXMqCp",
+            "entity_type": "artist",
+            "decorations": {
+              "identity": {
+                "name": "Jangi Reddy"
+              }
+            }
+          }
+        }
+      ],
+      "playback": {
+        "duration_ms": 244059,
+        "content_ratings": []
+      }
+    }
+  },
+  "audio_quality": {
+    "tier": "lossless",
+    "source_bit_depth": 16
+  },
+  "context": {
+    "uri": "spotify:album:5QxUhSTTwmQ6Tz649WAMcx",
+    "entity_type": "album",
+    "decorations": {}
+  },
+  "position": {
+    "position_ms": 102322,
+    "timestamp_ms": 1797970482122,
+    "speed": 1
+  },
+  "volume": 49,
+  "is_active": false,
+  "options": {
+    "shuffle": false,
+    "repeat": "context",
+    "playback_speed": 1,
+    "modes": {
+      "context_enhancement": "NONE"
+    }
+  },
+  "available_actions": {
+    "add_to_queue": {},
+    "pause": {},
+    "seek": {},
+    "seek_backward": {
+      "step_ms": 15000
+    },
+    "seek_forward": {
+      "step_ms": 15000
+    },
+    "set_repeat": {},
+    "shuffle": {},
+    "skip_next": {},
+    "skip_prev": {}
+  }
+}

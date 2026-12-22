@@ -1,0 +1,87 @@
+{
+  "type": "playback_state",
+  "status": "playing",
+  "item": {
+    "uri": "spotify:track:4TbGStaDDzQjtXR0qSNDK3",
+    "entity_type": "track",
+    "decorations": {
+      "identity": { "name": "Hungry Cheetah" },
+      "visual_identity": {
+        "cover": [
+          {
+            "url": "https://i.scdn.co/image/ab67616d00004851f8811bb969704454d2a1cc68",
+            "size": "small"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d00001e02f8811bb969704454d2a1cc68",
+            "size": "default"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d0000b273f8811bb969704454d2a1cc68",
+            "size": "large"
+          },
+          {
+            "url": "https://i.scdn.co/image/ab67616d0000b273f8811bb969704454d2a1cc68",
+            "size": "xlarge"
+          }
+        ]
+      },
+      "parent": {
+        "entity": {
+          "uri": "spotify:album:6SFRkpNHO3HMqlYHEto5D9",
+          "entity_type": "album",
+          "decorations": {
+            "identity": {
+              "name": "They Call Him OG (Hindi) [Original Motion Picture Soundtrack]"
+            }
+          }
+        }
+      },
+      "creators": [
+        {
+          "entity": {
+            "uri": "spotify:artist:2FgHPfRprDaylrSRVf1UlN",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Thaman S" } }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:2n2CcYTvgrHcpKGDHtelgz",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Ritesh G Rao" } }
+          }
+        }
+      ],
+      "playback": { "duration_ms": 119053, "content_ratings": [] }
+    }
+  },
+  "audio_quality": { "tier": "high", "source_bit_depth": null },
+  "context": {
+    "uri": "spotify:track:26fgK9xSG23LeMShACGzrj",
+    "entity_type": "track",
+    "decorations": {}
+  },
+  "position": {
+    "position_ms": 69583,
+    "timestamp_ms": 1797955416025,
+    "speed": 1
+  },
+  "volume": 40,
+  "is_active": true,
+  "options": {
+    "shuffle": false,
+    "repeat": "off",
+    "playback_speed": 1,
+    "modes": { "context_enhancement": "NONE" }
+  },
+  "available_actions": {
+    "add_to_queue": {},
+    "pause": {},
+    "seek": {},
+    "seek_backward": { "step_ms": 15000 },
+    "seek_forward": { "step_ms": 15000 },
+    "skip_next": {},
+    "skip_prev": {}
+  }
+}

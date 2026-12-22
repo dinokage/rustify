@@ -1,0 +1,32 @@
+{
+  "country": "ZZ",
+  "display_name": "Fake User 1",
+  "explicit_content": {
+    "filter_enabled": false,
+    "filter_locked": false
+  },
+  "external_urls": {
+    "spotify": "https://open.spotify.com/user/fake_user_1"
+  },
+  "followers": {
+    "href": null,
+    "total": 3
+  },
+  "href": "https://api.spotify.com/v1/users/fake_user_1",
+  "id": "fake_user_1",
+  "images": [
+    {
+      "url": "https://images.example.invalid/user1-640.jpg",
+      "width": 640,
+      "height": 640
+    },
+    {
+      "url": "https://images.example.invalid/user1-64.jpg",
+      "width": 64,
+      "height": 64
+    }
+  ],
+  "product": "premium",
+  "type": "user",
+  "uri": "spotify:user:fake_user_1"
+}

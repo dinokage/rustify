@@ -1,0 +1,341 @@
+# System Architecture — `spotify-rust`
+
+This document describes what is **built** (Phase 1), what is **planned**, and — in §6 — what is known to be wrong or undecided. Statements about Spotify's platform were checked against Spotify's published documentation on 2026-12-23 (§7) or against the installed `soloist 2.1.1.4`; anything not checked is marked *unverified*.
+
+## 1. Architectural Style
+
+A single Rust virtual workspace (`resolver = "3"`, `edition = "2024"`, MSRV `1.89`) with three kinds of parts:
+
+1. **External playback daemon (`soloist`).** Spotify's official headless engine. It is user-installed, runs as its own process, plays to the OS audio device, and exposes a loopback WebSocket API. It is the single source of truth for playback state.
+2. **Headless core (`CoreActor`, in `sp-core`).** One Tokio task that owns the `AppState`. It reduces backend events into state and turns user intents into backend commands. It performs **no I/O itself**: backends run in their own tasks and are reached only through channels carrying domain types.
+3. **Dumb frontends (`sp-cli` today; `sp-tui`, `sp-gui` later).** They send typed `AppCommand`s over an `mpsc` channel and render immutable `Arc<AppState>` snapshots from a `watch` channel. They contain no protocol, URI, retry or toggle logic.
+
+```text
+        one process per frontend                    shared between processes
+┌──────────────────────────────────────┐
+│  frontend (sp-cli / sp-tui / sp-gui) │
+│        │ AppCommand (mpsc)           │
+│        ▼          ▲ Arc<AppState>    │
+│  ┌───────────────────────┐ (watch)   │
+│  │  CoreActor (sp-core)  │           │
+│  └───┬───────────────▲───┘           │
+│      │ PlayerCommand │ PlayerEvent   │
+│      ▼               │               │          ┌──────────────────────┐
+│  ┌───────────────────────┐   loopback WebSocket │   soloist daemon     │
+│  │ sp-soloist supervisor ├──────────────────────►  (one per data dir)  │
+│  └───────────────────────┘           │          └──────────────────────┘
+│  ┌───────────────────────┐   HTTPS   │          ┌──────────────────────┐
+│  │   sp-api + sp-auth    ├──────────────────────►   Spotify Web API    │
+│  └──────────┬────────────┘           │          └──────────────────────┘
+│             │ refresh token          │          ┌──────────────────────┐
+│             └───────────────────────────────────►  OS keyring (shared) │
+│  ┌───────────────────────┐           │          ├──────────────────────┤
+│  │ sp-cache (Phase 2)    ├──────────────────────►  SQLite WAL (shared) │
+│  └───────────────────────┘           │          └──────────────────────┘
+└──────────────────────────────────────┘
+```
+
+### What "two frontends, one session" really means
+
+An earlier revision described a single `CoreActor` shared by the TUI and the GUI. That is only possible inside one process. Run as separate programs, **each frontend embeds its own core**, and what they share is everything on the right of the diagram:
+
+- the **Soloist daemon** — its WebSocket accepts several clients and broadcasts snapshots and updates to all of them, so every core converges on the same playback state;
+- the **OS keyring** entry holding the refresh token;
+- the **SQLite cache** (WAL mode allows concurrent readers and one writer).
+
+Sharing those across processes creates coordination problems that a single in-process actor would not have (daemon ownership, token refresh races, duplicate history rows). They are listed in §6 and must be solved before the TUI and GUI are run side by side.
+
+### Why the core does not do I/O
+
+The earlier text said one task "owns Soloist WS I/O, Web API HTTP calls, SQLite cache and lyrics fetching". Awaiting an HTTP request inside the actor loop would freeze playback state updates for the duration of the request. The rule is instead: **the actor never awaits anything slower than a channel send.** Long work runs in a spawned task that reports back with an event.
+
+---
+
+## 2. Cargo Workspace & Crate DAG
+
+```text
+sp-core  ◄── sp-soloist ◄─┐
+   ▲                      ├── sp-cli
+   ├──── sp-auth ◄── sp-api ◄┘
+```
+
+### Phase 1 crates (implemented)
+
+| Crate | Responsibility | Depends on |
+| :--- | :--- | :--- |
+| `sp-core` | Domain models (`Track`, `Playback`, `AudioQuality`, `RepeatMode`, `PositionAnchor`, `Queue`), `SpotifyUri` parsing, `AppCommand` / `PlayerCommand` / `PlayerEvent`, `AppState` and its pure reducer, `CoreActor` / `CoreHandle`, `Config` and well-known paths | — |
+| `sp-soloist` | Binary and data-dir resolution, `ws.addr`/`ws.port` discovery, loopback guard, attach-or-spawn supervisor with backoff, WebSocket client, wire DTOs and their conversion to `sp-core` types | `sp-core` |
+| `sp-auth` | PKCE login with a loopback callback listener, keyring-backed secret store, `auth_meta.json`, single-flight refresh, 180-day expiry tracking | `sp-core` |
+| `sp-api` | Typed Personal-tier Web API client: bearer injection, one retry after `401`, `429` classification and quota cooldown, URI batching, defensive DTOs, `raw_get` | `sp-core`, `sp-auth` (optional feature, on by default) |
+| `sp-cli` | Debug harness: `status`, `watch`, playback commands, `queue`, `login`/`logout`, `search`, `raw` | all of the above |
+
+**Boundary rules**
+
+- `sp-core` may depend on `tokio` (channels, `select!`), `serde`, `thiserror`, `tracing` and `directories`. It must not depend on `reqwest`, `tokio-tungstenite`, `keyring`, `rusqlite` or any UI crate, and must not open sockets or files. (`directories` only computes paths; `now_unix_ms()` only reads the clock.)
+- **Wire formats stay out of `sp-core`.** Soloist's JSON shapes live in `sp-soloist::protocol`, Web API shapes in `sp-api::models`. `sp-core` holds flattened, backend-agnostic models. (The first draft of `sp-core` mixed the two and could not represent real frames.)
+- `sp-api` reaches tokens through its own `TokenSource` trait; the `sp_auth::AuthManager` implementation sits behind the `sp-auth` cargo feature so the client can be tested without it.
+
+### Planned crates
+
+| Phase | Crate | Purpose |
+| :--- | :--- | :--- |
+| 2 | `sp-cache` | `rusqlite` store (WAL): playlists with `snapshot_id` diffing, library items, FTS5 index, play history, lyrics cache, HTTP cache, cover-art files |
+| 3 | `sp-lyrics` | LRCLIB client and `.lrc` parser |
+| 3 | `sp-os` | OS media controls via `souvlaki` |
+| 3 | `sp-tui` | Terminal UI (`ratatui`, `crossterm`, `ratatui-image`) |
+| 4 | `sp-gui` | Desktop UI (`eframe`/`egui`) |
+
+### Dependencies
+
+In use (versions resolved in `Cargo.lock`):
+
+| Responsibility | Crate | Notes |
+| :--- | :--- | :--- |
+| Async runtime | `tokio` 1 (`full`) | One multi-threaded runtime per process |
+| HTTP | `reqwest` 0.13 (`json`) | rustls; no OpenSSL. `.form()` is feature-gated in 0.13, so form bodies are built with `url::form_urlencoded` |
+| WebSocket | `tokio-tungstenite` 0.30 | Plain `ws://` to loopback only; `client_async` over a pre-connected socket so no name resolution can happen |
+| Serialization | `serde` 1, `serde_json` 1 | |
+| Errors / logs | `thiserror` 2, `tracing` 0.1, `tracing-subscriber` 0.3 | |
+| Keyring | `keyring` 4.2 | Default features cover macOS Keychain, Windows Credential Manager and Secret Service (zbus, pure-Rust crypto) |
+| PKCE | `sha2` 0.11, `base64` 0.23, `rand` 0.10 | |
+| Paths / CLI | `directories` 6, `clap` 4, `webbrowser` 1, `anyhow` 1 (CLI only) | |
+
+Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one to `[workspace.dependencies]` together with the crate that uses it: `rusqlite` 0.44.0, `ratatui` 0.30.2, `crossterm` 0.29.0, `ratatui-image` 11.1, `eframe` 0.38.1, `souvlaki` 0.9.3. (They were removed from the manifest because unused workspace dependencies produce a warning on every build.)
+
+**Banned:** `rspotify`, `librespot`, OpenSSL / `native-tls`, Electron, Tauri.
+
+---
+
+## 3. Subsystem Design
+
+### 3.1 `sp-core` — state, intents and the actor
+
+- **`AppCommand`** is what a user asked for (`TogglePlayPause`, `SeekRelative`, `CycleRepeat`, `Play { uri }` …). **`PlayerCommand`** is what a backend must do (`Pause`, `Seek { position_ms }`, `SetRepeat { mode }` …). The actor resolves the first into the second using current state: it parses and canonicalises URIs, clamps volume and seek targets, and rejects non-playable or non-track URIs before anything reaches Soloist.
+- **`AppState::apply(PlayerEvent)`** is a pure reducer and is unit-tested without a runtime.
+- **Publishing:** after each command or event the actor publishes a new `Arc<AppState>` only if the state actually changed.
+- **Optimistic seek:** a seek sets `pending_seek_ms`; `progress_ms(now)` returns that target until the next `position_sync` (or an error) clears it.
+- **Position:** `estimated_ms = clamp(anchor.position_ms + max(0, now_ms − anchor.timestamp_ms) × speed, 0, duration_ms)`, advancing only while the status is `Playing`. `timestamp_ms` is Soloist's wall clock; both processes are on the same host, so a wall-clock step (NTP, manual change) causes at most a one-off jump that the next anchor corrects.
+- **Event-driven follow-ups, never timers:** on `TrackChanged` the actor requests the full queue; on `StateInvalidated` it requests a full snapshot.
+- **Acknowledgements:** `AppState.command_acks` counts `command_result` frames so a one-shot frontend can wait for a command to land. Soloist has no request ids, so acknowledgements cannot be matched to individual commands.
+- **Backend loss:** when the event stream closes the actor keeps serving frontends, keeps a terminal status visible (e.g. `BinaryExpired`), and answers further commands with `last_error`.
+
+**Not yet designed:** how Web API results (search results, playlists, library) and `AuthState` enter `AppState`. See §6, G3.
+
+### 3.2 `sp-soloist` — discovery, supervision and protocol
+
+**Binary resolution:** an explicit override or `SOLOIST_BIN` (authoritative — if it is not an executable file the result is `BinaryNotFound`, with no fall-through) → `soloist` on `PATH` → `$HOME/.local/bin/soloist` → `/usr/local/bin/soloist`.
+
+**Data directory** (where Soloist writes `ws.addr`, `ws.port`, `soloist.pid`):
+
+| OS | Location |
+| :--- | :--- |
+| Linux | `$STATE_DIRECTORY`, else `$XDG_DATA_HOME/soloist`, else `~/.local/share/soloist` |
+| macOS | `~/Library/Application Support/soloist` |
+| Windows | `%LOCALAPPDATA%\soloist\data` |
+
+**Start-up, discovery first**
+
+1. Read `ws.addr` + `ws.port`. If they parse and the address accepts a TCP connection, **attach** — never spawn a second daemon.
+2. Otherwise, if spawning is allowed, run `soloist --device-name <name> --ws 127.0.0.1:0 --integrator-name spotify-rust` (plus `--data-dir` when overridden) and poll for `ws.port` (default 3 s).
+3. On connect Soloist pushes `auth_state` and, when logged in, `playback_state`. The client immediately sends `get_queue` with `limit: 0`, because Soloist's own broadcasts carry at most 10 previous and 10 upcoming entries.
+
+**Supervision**
+
+- Exit code `10` → `SoloistStatus::BinaryExpired`, terminal, no respawn.
+- Any other exit or a dropped socket → `Reconnecting { attempt }` with exponential backoff (500 ms doubling to 30 s), then discovery again.
+- Soloist allows one process per data directory; a second one exits with code `1`. So if two frontends race to spawn, the loser's child dies and its supervisor attaches to the winner's daemon on the next attempt.
+- Soloist treats a failed WebSocket bind as non-fatal and keeps running without the API; from the client's side that looks like a `ws.port` timeout.
+- Commands sent while disconnected are answered with a `PlayerEvent::Error` instead of queueing.
+- A daemon the supervisor **spawned** is killed when the supervisor stops; a daemon it **attached to** is never touched. (This kill-on-exit policy conflicts with the two-frontends goal — §6, G1.)
+
+**Security invariant.** Soloist's WebSocket has no authentication, authorization, TLS, Origin validation or CSRF protection. The client therefore:
+
+- asks Soloist to bind `127.0.0.1` only, on an OS-assigned port;
+- refuses to connect to anything but the literal addresses `127.0.0.1` or `::1` (not `localhost`, not `127.0.0.2`, not IPv4-mapped IPv6), and treats any other `ws.addr` as a terminal failure.
+
+This limits exposure to the local machine; it does not remove it (§6, G8).
+
+**Wire protocol.** The authoritative reference is Spotify's *Soloist WebSocket API* page (§7). Everything is a JSON text frame.
+
+Commands — `{"type":"command","command":"<name>", …}`:
+
+| `PlayerCommand` | Frame(s) sent |
+| :--- | :--- |
+| `Play { uri }` / `Resume` | `play` with `uri` / `play` without |
+| `Pause`, `SkipNext`, `SkipPrev`, `Activate`, `Deactivate` | `pause`, `skip_next`, `skip_prev`, `activate`, `deactivate` |
+| `Seek { position_ms }` | `seek` + `position_ms` |
+| `SetVolume { volume }` | `set_volume` + `volume` (0–100) |
+| `SetShuffle { enabled }` | `set_shuffle` + `enabled` |
+| `SetRepeat { Off }` | `set_repeat_track` false, then `set_repeat_context` false |
+| `SetRepeat { Context }` | `set_repeat_track` false, then `set_repeat_context` true |
+| `SetRepeat { Track }` | `set_repeat_context` false, then `set_repeat_track` true |
+| `AddToQueue { uri }` | `add_to_queue` + `uri` (track URIs only) |
+| `GetQueue { limit }` | `get_queue` + `limit` (`0` or omitted = everything) → answered with `queue_changed` |
+| `GetState` | `get_state` → answered with `playback_state` |
+
+Not used yet: `get_auth_state` (→ `auth_state`).
+
+Events and how they map:
+
+| Frame | Payload | `PlayerEvent` |
+| :--- | :--- | :--- |
+| `auth_state` | `logged_in`, `is_active`, `device_name` | `Device` |
+| `playback_state` | full snapshot: `status`, `item`, `context`, `audio_quality`, `position`, `volume`, `is_active`, `options`, `available_actions` | `PlaybackSnapshot` |
+| `playback_changed` | `status` | `PlaybackChanged` |
+| `track_changed` | `item` | `TrackChanged` |
+| `context_changed` | `context` (entity; empty `uri` = none) | `ContextChanged` |
+| `options_changed` | `options` | `OptionsChanged` + `StateInvalidated` |
+| `device_changed` | `is_active`, `device_name` | `DeviceChanged` |
+| `volume_changed` | `volume` | `VolumeChanged` |
+| `position_sync` | `position { position_ms, timestamp_ms, speed }` | `PositionSync` |
+| `queue_changed` | `previous[]`, `upcoming[]` of `{ uid, source, item }` | `QueueChanged` |
+| `command_result` | `command` | `CommandResult` |
+| `error` | `message` | `Error` |
+| anything else | — | ignored (`#[serde(other)] Unknown`) |
+
+Facts worth remembering:
+
+- **Values.** `status`: `idle` \| `playing` \| `paused` \| `buffering` (`idle` maps to `PlaybackStatus::Stopped`). `audio_quality.tier`: `low` \| `normal` \| `high` \| `very_high` \| `lossless` \| `unknown`. `source_bit_depth`: `16` \| `24` \| `null`. `position.speed` is `0` when not advancing. Queue `source`: `context` \| `queue` \| `autoplay`. `entity_type` also includes `ad` and `unknown`.
+- **Ordering.** `queue.previous` runs from most recently played to oldest; `upcoming` from next onward.
+- **Entities** are `{ uri, entity_type, decorations }`; name, covers, parent (album/show), creators and duration all sit under `decorations` and are all optional. Queue entries outside Soloist's metadata window may carry only `uri` and `entity_type`.
+- **Acknowledgement semantics.** `command_result` means *dispatched*, not *done*. Queries (`get_*`) never produce one. `seek` is the exception: Soloist waits for the player and reports failure as `error`; the true position arrives by `position_sync`. There are no request ids, and `error` frames go only to the client that caused them.
+- **Requires login:** everything except `get_auth_state` (and `set_volume` in volume-passthrough mode) is rejected with `command requires authentication` until Soloist has a Connect session.
+- **Defensive parsing.** Every DTO field is optional and leniently typed; a frame that fails to parse is logged (truncated) and skipped. A frame that is recognised but unusable produces `StateInvalidated`, which makes the core fetch a fresh snapshot.
+
+Verified against the live daemon: connect handshake, `get_queue`, `get_state`, `error` shapes, and every outbound frame (by capturing what `soloist ctl` sends). Taken from the documentation only, never observed: `idle`, `context_changed`, `options_changed`, `device_changed`, `content_ratings` values.
+
+### 3.3 `sp-auth` — PKCE and token lifecycle
+
+- **Flow.** Authorization Code with PKCE, no client secret. `code_verifier` from a CSPRNG, `S256` challenge, random `state`. Authorize at `https://accounts.spotify.com/authorize`, exchange at `/api/token` (form-encoded).
+- **Redirect URI.** Register `http://127.0.0.1:8000/callback` in the Dashboard (it refuses a loopback URI without a port, and refuses `localhost`). At login the listener binds `127.0.0.1:<redirect_port>`; the default `redirect_port` is `0`, i.e. OS-assigned, which works because Spotify's PKCE flow accepts any loopback port whose **path** matches a registered URI. Pinning a port in `config.json` is supported but only invites "port in use" failures. The listener is bound before the authorize URL is returned, serves only `/callback`, checks `state` before anything else, and times out after 5 minutes.
+- **The crate never opens a browser.** `begin_login()` returns the URL; the frontend decides how to show it.
+- **Scopes** (least privilege — 11, down from the 14 originally listed):
+  `user-top-read`, `user-read-recently-played`, `user-library-read`, `user-library-modify`, `user-follow-read`, `user-follow-modify`, `playlist-read-private`, `playlist-modify-public`, `playlist-modify-private`, `user-read-playback-state`, `user-modify-playback-state`.
+  - Added `user-follow-modify`: following artists now goes through `/me/library` with artist URIs and needs it.
+  - Dropped `user-read-private` (Personal-tier apps never receive the data it guards), `playlist-read-collaborative` (no endpoint requires it), `ugc-image-upload` (no cover-upload feature exists) and `user-read-currently-playing` (playback state comes from Soloist).
+  - Changing the list only takes effect at the next login.
+- **Storage.** The refresh token lives only in the OS keyring (service `spotify-rust`); the access token is kept in memory. Non-secret metadata — `authorized_at_ms` and granted scopes — is written atomically to `<data_dir>/auth_meta.json` until `sp-cache` provides the `auth_meta` table.
+- **Refresh.** `access_token()` returns the cached token while it has more than about a minute left, otherwise refreshes under a `tokio::sync::Mutex` so concurrent callers in one process trigger exactly one request. If the response carries a new refresh token it replaces the stored one; `authorized_at_ms` is never moved by a refresh.
+- **Expiry.** Refresh tokens expire six months after the user authorized (the app tracks 180 days); refreshing does not extend this and Spotify exposes no issuance timestamp, hence `authorized_at_ms`. A warning state starts 14 days before. Locally "expired" reports `AuthState::NeedsReauth`, but `access_token()` still lets Spotify decide, to tolerate clock skew.
+- **Failure handling.** `400 invalid_grant` on refresh → delete the secret and metadata, return `NeedsReauth`, never retry (and answer later calls without touching the network). Network errors, `5xx` and `429` keep the credentials. A failed login never disturbs an existing session.
+- **Safety rails.** The token endpoint must be `https` unless it is a loopback IP (tests); tokens, codes and verifiers never appear in `Debug` output or logs.
+
+### 3.4 `sp-api` — Personal-tier Web API client
+
+- One pooled `reqwest::Client`; redirects are never followed because a bearer token is attached. Base URL `https://api.spotify.com/v1`.
+- **Schema (2026).**
+  - Playlists: the collection field is `items`, each entry's payload is `item`. Items are read and modified at `/playlists/{id}/items` (`GET`/`POST`/`PUT`/`DELETE`); removal sends `{"items":[{"uri":…}],"snapshot_id":…}`, at most 100 per request. Creation is `POST /me/playlists`. Contents of other users' accessible playlists are readable again since December 2026.
+  - Library: `PUT /me/library`, `DELETE /me/library`, `GET /me/library/contains`, taking Spotify URIs in a comma-separated `uris` **query** parameter, at most 40 per request. They cover tracks, albums, episodes, shows, audiobooks, artists, users and playlists, each with its own scope requirement.
+  - Search: `limit` is 1–10 (default 5), `offset + limit ≤ 1000`, `q` ≤ 250 characters. `best_match=true` adds `best_match.items` with at most one object; the client always sends it and keeps that field as raw JSON until a real response is captured.
+  - Fields: `external_ids`, `album_group`, `label`, `available_markets` and `publisher` are available to Personal apps; `popularity`, artist `followers`, track `linked_from` and the user's `email` / `country` / `product` / `explicit_content` are not. Users gained `account_id`.
+- **Never call** (removed): `/recommendations`, `/audio-features`, `/audio-analysis`, `/artists/{id}/related-artists`, `/browse/featured-playlists`, `/browse/categories`, `/browse/new-releases`, `/artists/{id}/top-tracks`, `/markets`, `/users/{id}`, `/users/{id}/playlists`, `/playlists/{id}/tracks`, `/playlists/{id}/followers`, the per-type library endpoints (`/me/tracks`, `/me/albums`, `/me/shows`, `/me/episodes`, `/me/audiobooks` for `PUT`/`DELETE`/`contains`) and `PUT`/`DELETE /me/following` and `/me/following/contains`. A test greps the crate for the core of this list.
+  - The "get several" endpoints (`GET /tracks?ids=`, `/albums`, `/artists` …) were removed in February 2026 and restored for the Personal tier in December 2026. The client does not use them; if it ever does, note that they cost one quota unit **per item**.
+- **Defensive DTOs.** Volatile fields are `Option` + `#[serde(default)]`, unknown enum strings map to `Unknown`, `null` entries inside pages are dropped, and `uri` fields stay strings because `spotify:local:` URIs would otherwise fail a whole response.
+- **Errors.** `401` → `force_refresh()` once, retry once, then `Unauthorized`. `429` is classified by its body: `{"error":{…,"reason":"QUOTA_EXCEEDED"}}` → `ApiError::QuotaExceeded`, anything else → `ApiError::RateLimited`; both carry `Retry-After` (default 5 s for a rate limit, 300 s for quota, capped at 24 h). The client never sleeps or retries on `429`.
+- **Quota cooldown.** `QuotaExceeded` arms a client-side cooldown: until it elapses every request fails fast without fetching a token or touching the network. Playback is unaffected because it does not use the Web API. The cooldown is per process (§6, G2).
+- **`raw_get(path)`** for fixture capture accepts only relative paths under the base URL, so a token can never be sent to another host.
+- Never poll `GET /me/player`; playback state comes from Soloist.
+
+### 3.5 `sp-cli` — debug harness
+
+```text
+sp-cli status                       # daemon discovery, Web API session, now playing
+sp-cli watch [--once] [--json] [--raw]   # follow playback; --raw prints verbatim frames
+sp-cli play [uri|link] | pause | toggle | next | prev
+sp-cli seek <ms|+ms|-ms>    volume <n|+n|-n>
+sp-cli shuffle <on|off|toggle>      repeat <off|context|track|cycle>
+sp-cli queue [n] | add <track-uri> | activate | deactivate
+sp-cli login [--no-browser] | logout
+sp-cli search <query> [-t track,album,…] [-l n]
+sp-cli raw </path?query>            # GET a Web API path, print JSON
+```
+
+- Configuration: `<config_dir>/config.json` with optional `client_id`, `redirect_port` (default `0`), `device_name` (default `spotify-rust`); `SPOTIFY_CLIENT_ID` overrides `client_id`, taken from the process environment, else `./.env`, else `<config_dir>/.env` (template: `.env.example`; `.env` is git-ignored). Only that one key is read from `.env`, by lookup — the file is never exported into the environment, so a client secret or Soloist API key a user keeps there is never loaded. `--config <path>` selects another file.
+- `watch` spawns Soloist if none is running; every other playback command only attaches, because a daemon spawned by a short-lived process would die with it.
+- One-shot commands wait for Soloist's `command_result` (or `error`), then a short settle period, and print the resulting state.
+- Logs go to stderr (`-v`, `-vv`, `-vvv`).
+
+### 3.6 `sp-cache` — SQLite schema (planned, WAL mode)
+
+| Table | Purpose |
+| :--- | :--- |
+| `auth_meta` | `authorized_at_ms`, granted scopes — replaces `auth_meta.json` |
+| `playlists` | Header + `snapshot_id` so unchanged playlists are skipped |
+| `playlist_items` | Ordered entries per playlist |
+| `library_items` | Saved tracks, albums, shows, episodes, audiobooks, followed artists |
+| `library_fts` | FTS5 index over title, artist, album |
+| `play_history` | Completed plays from Soloist transitions |
+| `lyrics_cache` | LRCLIB lyrics per track URI |
+| `http_cache` | `url`, `etag`, `body`, `expires_at` |
+
+Design constraints that follow from §1: several processes will open this database, so writes need `busy_timeout` and short transactions, migrations must be safe when two processes start together, and `play_history` needs an idempotency key (§6, G6). All SQLite calls go through `spawn_blocking`.
+
+### 3.7 Frontend rules (planned crates)
+
+- **TUI:** `ratatui::init()`/`restore()` plus a panic hook that restores the terminal; all logging to `<data_dir>/spotify-rust.log`, never stdout/stderr; redraw on state change and tick at ~250 ms only while playing.
+- **GUI:** never block in `eframe::App::update`; read the `watch` receiver; `request_repaint()` on change and `request_repaint_after(250 ms)` only while playing; decode cover art off the UI thread into a bounded texture cache.
+- **Both:** progress comes from `AppState::progress_ms(now)`; no frontend computes positions, parses URIs or talks to a backend.
+
+---
+
+## 4. Testing Strategy
+
+- **Fixtures first.** Every wire DTO has a deserialization test backed by a file under `fixtures/`, including missing-field and unknown-value variants.
+  - `fixtures/soloist/` — real frames from `soloist ctl trace`, `soloist ctl now --json` and `sp-cli watch --raw`. One file (`queue_changed_sparse.json`) is derived from a real frame with decorations stripped.
+  - `fixtures/web-api/` — **synthetic** samples written from the documented schema. Replace them with sanitized `sp-cli raw` captures (no e-mail addresses, user ids or tokens).
+- **In-process fakes instead of the real world.** `sp-soloist` tests run a mock WebSocket server and fake `soloist` shell scripts (including one that exits `10`); `sp-auth` tests use an in-memory secret store, a mock token endpoint and an injected clock; `sp-api` tests use a recording mock HTTP server and a fake clock.
+- **No test touches** the network, the OS keychain or a running Soloist.
+- Current totals: about 210 tests across the workspace, a few seconds to run.
+
+**Known holes:** nothing runs on Linux or Windows; there is no CI; the real keyring backend, real Soloist spawning and every Web API call are untested against the real thing (PRD §6).
+
+---
+
+## 5. Operational Notes
+
+- **Soloist setup** is the user's job: `soloist setup-api-key`, then `soloist -n "spotify-rust" --pair`. The API key lives in Soloist's own data directory; `spotify-rust` never reads, stores or passes it. (Do not use `--api-key`: it is visible in process listings.)
+- **Soloist has no config file.** Everything, including loudness normalization (`--volume-normalization`), exclusive output and the audio device, is a start-up flag — so changing such a setting means restarting the daemon.
+- **Do not redistribute** Soloist archives or binaries; never commit one.
+- **Expiry:** builds stop working 90 days after their build date. Soloist logs the remaining lifetime at start-up.
+
+---
+
+## 6. Known Gaps & Open Decisions
+
+Ordered roughly by how much they threaten the stated goals.
+
+| # | Gap | Why it matters | Proposed resolution |
+| :--- | :--- | :--- | :--- |
+| G1 | **Daemon ownership.** A Soloist process spawned by a frontend is killed (SIGKILL via `kill_on_drop`) when that frontend exits. | Contradicts "two frontends without interrupting audio": close the TUI that happened to start Soloist and the GUI goes silent. SIGKILL also leaves stale `ws.*` files (harmless — discovery probes the port). | Spawn Soloist detached and leave it running; add an explicit "stop daemon" command (`deactivate`, then terminate via `soloist.pid`). Decide whether the last frontend to exit should stop it. |
+| G2 | **Cross-process token refresh.** Single-flight refresh and the quota cooldown are per process. | Two frontends refreshing at once can each receive a rotated refresh token; the one holding the stale copy then gets `invalid_grant` and **deletes the shared keyring entry**, logging both out. | On `invalid_grant`, re-read the keyring first and retry once if the stored token differs from the one just used. Serialise refreshes with a lock file in the data dir. Persist the quota cooldown deadline next to it. |
+| G3 | **Web API is not in the core.** `AppState` has no search results, playlists or library, and `AuthState` is never updated after start-up. | Frontends would have to call `sp-api` directly, breaking the dumb-view rule (the CLI already does for `search`/`raw`, acceptable only because it is a debug tool). | Add request/response intents to `AppCommand`; the actor spawns a task per request and receives the result as an internal event. Model results as explicit load states (idle / loading / ready / failed). |
+| G4 | **Soloist's own output is discarded** (child stdout/stderr → null). | The "build expires in N days" warning and start-up failure reasons are invisible until the daemon exits with `10`. | Pipe child output into the log file and surface the expiry countdown in `AppState`. |
+| G5 | **Web API unverified live.** Fixtures are synthetic; request details for playlist `GET`/`POST`/`PUT` items and `DELETE /me/library` were taken from the changelog rather than their reference pages. | A wrong parameter location fails only at run time. | Complete PRD §6, capture real responses with `sp-cli raw`, replace the fixtures. |
+| G6 | **Duplicate play history.** Every attached frontend sees the same track transitions. | Two frontends would each write a `play_history` row. | Unique key on (track URI, started-at bucket) with `INSERT OR IGNORE`. |
+| G7 | **Media keys from a terminal app.** `souvlaki` needs a main-thread run loop on macOS and a window handle on Windows — *unverified for a process with no window*. | `sp-os` may not work inside the TUI as described. | Spike before committing to `sp-os` in the TUI; fall back to GUI-only media keys if needed. |
+| G8 | **Soloist's WebSocket is open to the whole machine.** | Any local process — and, since there is no Origin check, a web page probing loopback ports — can control playback or read what is playing. | Cannot be fixed client-side. Keep the loopback bind and OS-assigned port; document the risk; revisit if Spotify adds authentication. |
+| G9 | **Dropped Soloist data.** `playback_state.is_active` and `content_ratings` (`explicit`, …) are parsed but not surfaced; `ad` entities map to `EntityKind::Unknown`. | Device-active state relies on `auth_state`/`device_changed` alone; no explicit badge; ads show without a label. | Add `is_active` reconciliation, an `explicit` flag on `Track`, and an `Ad` kind. |
+| G10 | **Loudness normalization is not configurable** from `config.json` (only `SoloistConfig.extra_args` in code). | PRD feature without a user-facing switch. | Add a config field mapped to `--volume-normalization`; apply on next daemon start. |
+| G11 | **Single-platform validation, no CI.** | Linux/Windows path rules and keyring backends are unit-tested or unbuilt. | Add CI running fmt, clippy and tests on the three targets. |
+| G12 | **`options_changed` costs an extra round-trip**: the bridge applies the options and also requests a full snapshot. | Harmless but redundant now that the payload shape is documented. | Drop the extra `StateInvalidated` once the event has been observed live. |
+
+Decisions already taken that differ from earlier drafts:
+
+- The core is per process and does no I/O (§1).
+- Wire DTOs live with their backend crate, not in `sp-core` (§2).
+- Login uses an OS-assigned loopback port (§3.3). An interim implementation pinned port 8000 in the mistaken belief that Spotify required an exact match; the PKCE loopback exception makes that unnecessary.
+- OAuth scopes were cut to what features need (§3.3).
+- Jam, crossfade and automix are out of scope; Soloist does not expose them (PRD §1).
+
+---
+
+## 7. Sources
+
+Spotify documentation consulted on 2026-12-23:
+
+- Soloist: `developer.spotify.com/documentation/soloist` — *Overview*, *Features*, *Getting started*, *Command line*, *WebSocket API*.
+- Web API changelogs: `…/documentation/web-api/references/changes/` `february-2026`, `march-2026`, `may-2026`, `july-2026`, `december-2026`.
+- Web API concepts: *Redirect URIs*, *Scopes*, *Rate limits*, *Access tiers*; reference pages for *Search*, *Save library items* and *Remove playlist items*.
+- Blog: *Introducing refresh token expiration* (2026-06-18); tutorial *User authorization with PKCE*.
+
+Not read (so statements depending on them are unverified): Soloist *Authentication*, *Audio output*, *soloist ctl* and *Downloads and updates* pages; the Web API reference pages for creating a playlist, getting/adding/reordering playlist items, `DELETE /me/library` and `GET /me/library/contains`.

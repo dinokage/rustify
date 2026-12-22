@@ -1,0 +1,80 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists",
+  "limit": 20,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 2,
+  "items": [
+    {
+      "collaborative": false,
+      "description": "Synthetic playlist.",
+      "external_urls": {
+        "spotify": "https://open.spotify.com/playlist/FAKEplaylist1"
+      },
+      "href": "https://api.spotify.com/v1/playlists/FAKEplaylist1",
+      "id": "FAKEplaylist1",
+      "images": [
+        {
+          "url": "https://images.example.invalid/playlist1-640.jpg",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://images.example.invalid/playlist1-64.jpg",
+          "width": 64,
+          "height": 64
+        }
+      ],
+      "name": "Synthetic Playlist 1",
+      "owner": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "public": false,
+      "snapshot_id": "FAKEsnapshot1",
+      "items": {
+        "href": "https://api.spotify.com/v1/playlists/FAKEplaylist1/items",
+        "total": 3
+      },
+      "type": "playlist",
+      "uri": "spotify:playlist:FAKEplaylist1"
+    },
+    {
+      "collaborative": false,
+      "description": "",
+      "external_urls": {
+        "spotify": "https://open.spotify.com/playlist/FAKEplaylist2"
+      },
+      "href": "https://api.spotify.com/v1/playlists/FAKEplaylist2",
+      "id": "FAKEplaylist2",
+      "images": null,
+      "name": "Synthetic Playlist 2",
+      "owner": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "public": null,
+      "snapshot_id": "FAKEsnapshot2",
+      "items": {
+        "href": "https://api.spotify.com/v1/playlists/FAKEplaylist2/items",
+        "total": 3
+      },
+      "type": "playlist",
+      "uri": "spotify:playlist:FAKEplaylist2"
+    },
+    null
+  ]
+}

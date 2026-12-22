@@ -1,0 +1,39 @@
+{
+  "type": "queue_changed",
+  "previous": [
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track"
+      }
+    },
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track"
+      }
+    }
+  ],
+  "upcoming": [
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track"
+      }
+    },
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track"
+      }
+    }
+  ]
+}

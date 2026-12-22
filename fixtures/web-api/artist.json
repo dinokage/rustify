@@ -1,0 +1,31 @@
+{
+  "external_urls": {
+    "spotify": "https://open.spotify.com/artist/FAKEartist1"
+  },
+  "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+  "id": "FAKEartist1",
+  "name": "Synthetic Artist 1",
+  "type": "artist",
+  "uri": "spotify:artist:FAKEartist1",
+  "followers": {
+    "href": null,
+    "total": 1001
+  },
+  "genres": [
+    "synthetic pop",
+    "fixture wave"
+  ],
+  "images": [
+    {
+      "url": "https://images.example.invalid/artist1-640.jpg",
+      "width": 640,
+      "height": 640
+    },
+    {
+      "url": "https://images.example.invalid/artist1-64.jpg",
+      "width": 64,
+      "height": 64
+    }
+  ],
+  "popularity": 41
+}

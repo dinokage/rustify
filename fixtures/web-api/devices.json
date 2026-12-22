@@ -1,0 +1,33 @@
+{
+  "devices": [
+    {
+      "id": "FAKEdevice0000000000000000000000000000001",
+      "is_active": true,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "spotify-rust",
+      "supports_volume": true,
+      "type": "Computer",
+      "volume_percent": 80
+    },
+    {
+      "id": "FAKEdevice0000000000000000000000000000002",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Fake Living Room",
+      "supports_volume": true,
+      "type": "Speaker",
+      "volume_percent": 35
+    },
+    {
+      "id": null,
+      "is_active": false,
+      "is_restricted": true,
+      "name": "Fake Fridge",
+      "type": "SmartFridge",
+      "volume_percent": null
+    },
+    null
+  ]
+}

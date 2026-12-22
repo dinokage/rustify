@@ -1,0 +1,21 @@
+[package]
+name = "sp-auth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+# keyring 4.x default feature `v1` = macOS Keychain + Windows Credential Manager +
+# Secret Service over zbus with pure-Rust crypto (no OpenSSL, no libdbus).
+keyring.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+url.workspace = true

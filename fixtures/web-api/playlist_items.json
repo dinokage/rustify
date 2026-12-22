@@ -1,0 +1,243 @@
+{
+  "href": "https://api.spotify.com/v1/playlists/FAKEplaylist1/items?offset=0&limit=5",
+  "limit": 5,
+  "next": "https://api.spotify.com/v1/playlists/FAKEplaylist1/items?offset=5&limit=5",
+  "offset": 0,
+  "previous": null,
+  "total": 12,
+  "items": [
+    {
+      "added_at": "2026-05-01T10:00:00Z",
+      "added_by": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "is_local": false,
+      "item": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 10,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/FAKEalbum1"
+          },
+          "href": "https://api.spotify.com/v1/albums/FAKEalbum1",
+          "id": "FAKEalbum1",
+          "images": [
+            {
+              "url": "https://images.example.invalid/album1-640.jpg",
+              "width": 640,
+              "height": 640
+            },
+            {
+              "url": "https://images.example.invalid/album1-64.jpg",
+              "width": 64,
+              "height": 64
+            }
+          ],
+          "name": "Synthetic Album 1",
+          "release_date": "2026-01-15",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:FAKEalbum1",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/FAKEartist1"
+              },
+              "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+              "id": "FAKEartist1",
+              "name": "Synthetic Artist 1",
+              "type": "artist",
+              "uri": "spotify:artist:FAKEartist1"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist1"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+            "id": "FAKEartist1",
+            "name": "Synthetic Artist 1",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist1"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist2"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist2",
+            "id": "FAKEartist2",
+            "name": "Synthetic Artist 2",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist2"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 201000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/FAKEtrack1"
+        },
+        "href": "https://api.spotify.com/v1/tracks/FAKEtrack1",
+        "id": "FAKEtrack1",
+        "is_local": false,
+        "is_playable": true,
+        "name": "Synthetic Track 1",
+        "track_number": 1,
+        "type": "track",
+        "uri": "spotify:track:FAKEtrack1",
+        "external_ids": {
+          "isrc": "ZZFAK2600001"
+        },
+        "popularity": 51
+      }
+    },
+    {
+      "added_at": "2026-05-01T10:00:00Z",
+      "added_by": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "is_local": false,
+      "item": {
+        "description": "A synthetic episode.",
+        "duration_ms": 1800000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/episode/FAKEepisode1"
+        },
+        "href": "https://api.spotify.com/v1/episodes/FAKEepisode1",
+        "id": "FAKEepisode1",
+        "images": [
+          {
+            "url": "https://images.example.invalid/episode1-640.jpg",
+            "width": 640,
+            "height": 640
+          },
+          {
+            "url": "https://images.example.invalid/episode1-64.jpg",
+            "width": 64,
+            "height": 64
+          }
+        ],
+        "is_playable": true,
+        "languages": [
+          "en"
+        ],
+        "name": "Synthetic Episode 1",
+        "release_date": "2026-03-01",
+        "release_date_precision": "day",
+        "type": "episode",
+        "uri": "spotify:episode:FAKEepisode1",
+        "show": {
+          "description": "A synthetic show.",
+          "explicit": false,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/show/FAKEshow1"
+          },
+          "href": "https://api.spotify.com/v1/shows/FAKEshow1",
+          "id": "FAKEshow1",
+          "images": [
+            {
+              "url": "https://images.example.invalid/show1-640.jpg",
+              "width": 640,
+              "height": 640
+            },
+            {
+              "url": "https://images.example.invalid/show1-64.jpg",
+              "width": 64,
+              "height": 64
+            }
+          ],
+          "languages": [
+            "en"
+          ],
+          "media_type": "audio",
+          "name": "Synthetic Show 1",
+          "publisher": "Fixture Publishing",
+          "type": "show",
+          "uri": "spotify:show:FAKEshow1",
+          "total_episodes": 12
+        }
+      }
+    },
+    {
+      "added_at": "2026-05-01T10:00:00Z",
+      "added_by": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "is_local": false,
+      "item": null
+    },
+    {
+      "added_at": "2026-05-01T10:00:00Z",
+      "added_by": {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/fake_user_1"
+        },
+        "href": "https://api.spotify.com/v1/users/fake_user_1",
+        "id": "fake_user_1",
+        "type": "user",
+        "uri": "spotify:user:fake_user_1",
+        "display_name": "Fake User 1"
+      },
+      "is_local": false,
+      "item": {
+        "type": "hologram",
+        "id": "FAKEhologram1",
+        "uri": "spotify:hologram:FAKEhologram1",
+        "name": "Unknown item type"
+      }
+    },
+    {
+      "added_at": "2026-05-01T10:00:00Z",
+      "added_by": null,
+      "is_local": true,
+      "item": {
+        "type": "track",
+        "name": "Local File",
+        "uri": "spotify:local:Synthetic+Artist:::Local+File:123",
+        "id": null,
+        "is_local": true,
+        "artists": [
+          {
+            "name": "Synthetic Artist",
+            "id": null,
+            "uri": null,
+            "type": "artist"
+          }
+        ],
+        "album": {
+          "name": "",
+          "id": null,
+          "uri": null,
+          "album_type": null,
+          "images": [],
+          "artists": []
+        },
+        "duration_ms": 123000
+      }
+    }
+  ]
+}

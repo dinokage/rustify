@@ -1,0 +1,144 @@
+{
+  "album_type": "compilation",
+  "total_tracks": 10,
+  "external_urls": {
+    "spotify": "https://open.spotify.com/album/FAKEalbum1"
+  },
+  "href": "https://api.spotify.com/v1/albums/FAKEalbum1",
+  "id": "FAKEalbum1",
+  "images": [
+    {
+      "url": "https://images.example.invalid/album1-640.jpg",
+      "width": 640,
+      "height": 640
+    },
+    {
+      "url": "https://images.example.invalid/album1-64.jpg",
+      "width": 64,
+      "height": 64
+    }
+  ],
+  "name": "Synthetic Album 1",
+  "release_date": "2026-01-15",
+  "release_date_precision": "day",
+  "type": "album",
+  "uri": "spotify:album:FAKEalbum1",
+  "artists": [
+    {
+      "external_urls": {
+        "spotify": "https://open.spotify.com/artist/FAKEartist1"
+      },
+      "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+      "id": "FAKEartist1",
+      "name": "Synthetic Artist 1",
+      "type": "artist",
+      "uri": "spotify:artist:FAKEartist1"
+    }
+  ],
+  "available_markets": [
+    "ZZ",
+    "XX"
+  ],
+  "copyrights": [
+    {
+      "text": "(C) 2026 Fixture Records",
+      "type": "C"
+    }
+  ],
+  "external_ids": {
+    "upc": "000000000001"
+  },
+  "genres": [],
+  "label": "Fixture Records",
+  "popularity": 33,
+  "restrictions": {
+    "reason": "market"
+  },
+  "tracks": {
+    "href": "https://api.spotify.com/v1/albums/FAKEalbum1/tracks",
+    "limit": 50,
+    "next": null,
+    "offset": 0,
+    "previous": null,
+    "total": 2,
+    "items": [
+      {
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist1"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+            "id": "FAKEartist1",
+            "name": "Synthetic Artist 1",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist1"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist2"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist2",
+            "id": "FAKEartist2",
+            "name": "Synthetic Artist 2",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist2"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 201000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/FAKEtrack1"
+        },
+        "href": "https://api.spotify.com/v1/tracks/FAKEtrack1",
+        "id": "FAKEtrack1",
+        "is_local": false,
+        "is_playable": true,
+        "name": "Synthetic Track 1",
+        "track_number": 1,
+        "type": "track",
+        "uri": "spotify:track:FAKEtrack1"
+      },
+      {
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist1"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+            "id": "FAKEartist1",
+            "name": "Synthetic Artist 1",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist1"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/FAKEartist2"
+            },
+            "href": "https://api.spotify.com/v1/artists/FAKEartist2",
+            "id": "FAKEartist2",
+            "name": "Synthetic Artist 2",
+            "type": "artist",
+            "uri": "spotify:artist:FAKEartist2"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 202000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/FAKEtrack2"
+        },
+        "href": "https://api.spotify.com/v1/tracks/FAKEtrack2",
+        "id": "FAKEtrack2",
+        "is_local": false,
+        "is_playable": true,
+        "name": "Synthetic Track 2",
+        "track_number": 2,
+        "type": "track",
+        "uri": "spotify:track:FAKEtrack2"
+      },
+      null
+    ]
+  }
+}

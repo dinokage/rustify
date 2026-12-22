@@ -1,0 +1,12 @@
+{
+  "error": {
+    "status": 429,
+    "message": "Too many requests",
+    "details": [
+      {
+        "reason": "QUOTA_EXCEEDED",
+        "window": "SYNTHETIC nesting variant"
+      }
+    ]
+  }
+}

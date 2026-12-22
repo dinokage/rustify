@@ -1,0 +1,195 @@
+{
+  "type": "queue_changed",
+  "previous": [
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track",
+        "decorations": {
+          "identity": {
+            "name": "Shivametthara Jangama - From \"Dada\""
+          },
+          "visual_identity": {
+            "cover": [
+              {
+                "url": "https://i.scdn.co/image/ab67616d000048515b5f43ceeb7ac802a7df73f8",
+                "size": "small"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d00001e025b5f43ceeb7ac802a7df73f8",
+                "size": "default"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+                "size": "large"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+                "size": "xlarge"
+              }
+            ]
+          },
+          "parent": {
+            "entity": {
+              "uri": "spotify:album:5QxUhSTTwmQ6Tz649WAMcx",
+              "entity_type": "album",
+              "decorations": {
+                "identity": {
+                  "name": "Shivametthara Jangama (From \"Dada\")"
+                }
+              }
+            }
+          },
+          "creators": [
+            {
+              "entity": {
+                "uri": "spotify:artist:2FgHPfRprDaylrSRVf1UlN",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Thaman S"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:3onQjdKtimcLmb0IXJ2eq0",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Kareemulla"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:06V3WlbxMpgl639AJoFH7C",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Sri Krishna"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:576GMrbKBURxmaLAJXMqCp",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Jangi Reddy"
+                  }
+                }
+              }
+            }
+          ],
+          "playback": {
+            "duration_ms": 244000,
+            "content_ratings": []
+          }
+        }
+      }
+    }
+  ],
+  "upcoming": [
+    {
+      "uid": "7474fc16920f25a2ca95",
+      "source": "context",
+      "item": {
+        "uri": "spotify:track:1Qpx9CyMKQ3knvh3lVpYjH",
+        "entity_type": "track",
+        "decorations": {
+          "identity": {
+            "name": "Shivametthara Jangama - From \"Dada\""
+          },
+          "visual_identity": {
+            "cover": [
+              {
+                "url": "https://i.scdn.co/image/ab67616d000048515b5f43ceeb7ac802a7df73f8",
+                "size": "small"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d00001e025b5f43ceeb7ac802a7df73f8",
+                "size": "default"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+                "size": "large"
+              },
+              {
+                "url": "https://i.scdn.co/image/ab67616d0000b2735b5f43ceeb7ac802a7df73f8",
+                "size": "xlarge"
+              }
+            ]
+          },
+          "parent": {
+            "entity": {
+              "uri": "spotify:album:5QxUhSTTwmQ6Tz649WAMcx",
+              "entity_type": "album",
+              "decorations": {
+                "identity": {
+                  "name": "Shivametthara Jangama (From \"Dada\")"
+                }
+              }
+            }
+          },
+          "creators": [
+            {
+              "entity": {
+                "uri": "spotify:artist:2FgHPfRprDaylrSRVf1UlN",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Thaman S"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:3onQjdKtimcLmb0IXJ2eq0",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Kareemulla"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:06V3WlbxMpgl639AJoFH7C",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Sri Krishna"
+                  }
+                }
+              }
+            },
+            {
+              "entity": {
+                "uri": "spotify:artist:576GMrbKBURxmaLAJXMqCp",
+                "entity_type": "artist",
+                "decorations": {
+                  "identity": {
+                    "name": "Jangi Reddy"
+                  }
+                }
+              }
+            }
+          ],
+          "playback": {
+            "duration_ms": 244000,
+            "content_ratings": []
+          }
+        }
+      }
+    }
+  ]
+}

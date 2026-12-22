@@ -1,0 +1,60 @@
+{
+  "type": "playback_state",
+  "status": "paused",
+  "item": {
+    "uri": "spotify:track:4io2ZCGuqKnr3MSnDPk5ES",
+    "entity_type": "track",
+    "decorations": {
+      "identity": { "name": "Race Gurram" },
+      "visual_identity": {
+        "cover": [
+          { "url": "https://i.scdn.co/image/ab67616d000048519cd0a06c1ce8ad1bfcca8d60", "size": "small" },
+          { "url": "https://i.scdn.co/image/ab67616d00001e029cd0a06c1ce8ad1bfcca8d60", "size": "default" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2739cd0a06c1ce8ad1bfcca8d60", "size": "large" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2739cd0a06c1ce8ad1bfcca8d60", "size": "xlarge" }
+        ]
+      },
+      "parent": {
+        "entity": {
+          "uri": "spotify:album:2iatIf3DsNyjb5FgNNzGSD",
+          "entity_type": "album",
+          "decorations": { "identity": { "name": "Race Gurram" } }
+        }
+      },
+      "creators": [
+        {
+          "entity": {
+            "uri": "spotify:artist:63gvl4egwBtz2czz3aENGa",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Usha Uthup" } }
+          }
+        }
+      ],
+      "playback": { "duration_ms": 210952, "content_ratings": [] }
+    }
+  },
+  "audio_quality": { "tier": "high", "source_bit_depth": null },
+  "context": {
+    "uri": "spotify:track:26fgK9xSG23LeMShACGzrj",
+    "entity_type": "track",
+    "decorations": {}
+  },
+  "position": { "position_ms": 184826, "timestamp_ms": 1797956169455, "speed": 0 },
+  "volume": 50,
+  "is_active": true,
+  "options": {
+    "shuffle": false,
+    "repeat": "off",
+    "playback_speed": 1,
+    "modes": { "context_enhancement": "NONE" }
+  },
+  "available_actions": {
+    "add_to_queue": {},
+    "play": {},
+    "seek": {},
+    "seek_backward": { "step_ms": 15000 },
+    "seek_forward": { "step_ms": 15000 },
+    "skip_next": {},
+    "skip_prev": {}
+  }
+}

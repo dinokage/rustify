@@ -1,0 +1,43 @@
+{
+  "artists": {
+    "limit": 2,
+    "next": null,
+    "cursors": {
+      "after": null
+    },
+    "total": 5,
+    "items": [
+      {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/FAKEartist3"
+        },
+        "href": "https://api.spotify.com/v1/artists/FAKEartist3",
+        "id": "FAKEartist3",
+        "name": "Synthetic Artist 3",
+        "type": "artist",
+        "uri": "spotify:artist:FAKEartist3",
+        "followers": {
+          "href": null,
+          "total": 1003
+        },
+        "genres": [
+          "synthetic pop",
+          "fixture wave"
+        ],
+        "images": [
+          {
+            "url": "https://images.example.invalid/artist3-640.jpg",
+            "width": 640,
+            "height": 640
+          },
+          {
+            "url": "https://images.example.invalid/artist3-64.jpg",
+            "width": 64,
+            "height": 64
+          }
+        ],
+        "popularity": 43
+      }
+    ]
+  }
+}

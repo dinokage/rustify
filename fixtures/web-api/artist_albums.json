@@ -1,0 +1,166 @@
+{
+  "href": "https://api.spotify.com/v1/artists/FAKEartist1/albums",
+  "limit": 20,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 4,
+  "items": [
+    {
+      "album_type": "album",
+      "total_tracks": 10,
+      "external_urls": {
+        "spotify": "https://open.spotify.com/album/FAKEalbum1"
+      },
+      "href": "https://api.spotify.com/v1/albums/FAKEalbum1",
+      "id": "FAKEalbum1",
+      "images": [
+        {
+          "url": "https://images.example.invalid/album1-640.jpg",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://images.example.invalid/album1-64.jpg",
+          "width": 64,
+          "height": 64
+        }
+      ],
+      "name": "Synthetic Album 1",
+      "release_date": "2026-01-15",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:FAKEalbum1",
+      "artists": [
+        {
+          "external_urls": {
+            "spotify": "https://open.spotify.com/artist/FAKEartist1"
+          },
+          "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+          "id": "FAKEartist1",
+          "name": "Synthetic Artist 1",
+          "type": "artist",
+          "uri": "spotify:artist:FAKEartist1"
+        }
+      ],
+      "album_group": "album"
+    },
+    {
+      "album_type": "single",
+      "total_tracks": 10,
+      "external_urls": {
+        "spotify": "https://open.spotify.com/album/FAKEalbum2"
+      },
+      "href": "https://api.spotify.com/v1/albums/FAKEalbum2",
+      "id": "FAKEalbum2",
+      "images": [
+        {
+          "url": "https://images.example.invalid/album2-640.jpg",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://images.example.invalid/album2-64.jpg",
+          "width": 64,
+          "height": 64
+        }
+      ],
+      "name": "Synthetic Album 2",
+      "release_date": "2026-01-15",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:FAKEalbum2",
+      "artists": [
+        {
+          "external_urls": {
+            "spotify": "https://open.spotify.com/artist/FAKEartist1"
+          },
+          "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+          "id": "FAKEartist1",
+          "name": "Synthetic Artist 1",
+          "type": "artist",
+          "uri": "spotify:artist:FAKEartist1"
+        }
+      ],
+      "album_group": "single"
+    },
+    {
+      "album_type": "compilation",
+      "total_tracks": 10,
+      "external_urls": {
+        "spotify": "https://open.spotify.com/album/FAKEalbum3"
+      },
+      "href": "https://api.spotify.com/v1/albums/FAKEalbum3",
+      "id": "FAKEalbum3",
+      "images": [
+        {
+          "url": "https://images.example.invalid/album3-640.jpg",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://images.example.invalid/album3-64.jpg",
+          "width": 64,
+          "height": 64
+        }
+      ],
+      "name": "Synthetic Album 3",
+      "release_date": "2026-01-15",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:FAKEalbum3",
+      "artists": [
+        {
+          "external_urls": {
+            "spotify": "https://open.spotify.com/artist/FAKEartist1"
+          },
+          "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+          "id": "FAKEartist1",
+          "name": "Synthetic Artist 1",
+          "type": "artist",
+          "uri": "spotify:artist:FAKEartist1"
+        }
+      ],
+      "album_group": "appears_on"
+    },
+    {
+      "album_type": "remix_bundle",
+      "total_tracks": 10,
+      "external_urls": {
+        "spotify": "https://open.spotify.com/album/FAKEalbum4"
+      },
+      "href": "https://api.spotify.com/v1/albums/FAKEalbum4",
+      "id": "FAKEalbum4",
+      "images": [
+        {
+          "url": "https://images.example.invalid/album4-640.jpg",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://images.example.invalid/album4-64.jpg",
+          "width": 64,
+          "height": 64
+        }
+      ],
+      "name": "Synthetic Album 4",
+      "release_date": "2026-01-15",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:FAKEalbum4",
+      "artists": [
+        {
+          "external_urls": {
+            "spotify": "https://open.spotify.com/artist/FAKEartist1"
+          },
+          "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+          "id": "FAKEartist1",
+          "name": "Synthetic Artist 1",
+          "type": "artist",
+          "uri": "spotify:artist:FAKEartist1"
+        }
+      ],
+      "album_group": "remix_bundle"
+    }
+  ]
+}

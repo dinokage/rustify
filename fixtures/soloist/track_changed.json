@@ -1,0 +1,49 @@
+{
+  "type": "track_changed",
+  "item": {
+    "uri": "spotify:track:4io2ZCGuqKnr3MSnDPk5ES",
+    "entity_type": "track",
+    "decorations": {
+      "identity": { "name": "Race Gurram" },
+      "visual_identity": {
+        "cover": [
+          { "url": "https://i.scdn.co/image/ab67616d000048519cd0a06c1ce8ad1bfcca8d60", "size": "small" },
+          { "url": "https://i.scdn.co/image/ab67616d00001e029cd0a06c1ce8ad1bfcca8d60", "size": "default" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2739cd0a06c1ce8ad1bfcca8d60", "size": "large" },
+          { "url": "https://i.scdn.co/image/ab67616d0000b2739cd0a06c1ce8ad1bfcca8d60", "size": "xlarge" }
+        ]
+      },
+      "parent": {
+        "entity": {
+          "uri": "spotify:album:2iatIf3DsNyjb5FgNNzGSD",
+          "entity_type": "album",
+          "decorations": { "identity": { "name": "Race Gurram" } }
+        }
+      },
+      "creators": [
+        {
+          "entity": {
+            "uri": "spotify:artist:63gvl4egwBtz2czz3aENGa",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Usha Uthup" } }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:2FgHPfRprDaylrSRVf1UlN",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Thaman S" } }
+          }
+        },
+        {
+          "entity": {
+            "uri": "spotify:artist:3cycJl75lhSFTnSYNaMbqN",
+            "entity_type": "artist",
+            "decorations": { "identity": { "name": "Varikuppala Yadagiri" } }
+          }
+        }
+      ],
+      "playback": { "duration_ms": 210952, "content_ratings": [] }
+    }
+  }
+}

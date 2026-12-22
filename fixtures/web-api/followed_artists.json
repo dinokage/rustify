@@ -1,0 +1,76 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&limit=2",
+    "limit": 2,
+    "next": "https://api.spotify.com/v1/me/following?type=artist&limit=2&after=FAKEartist2",
+    "cursors": {
+      "after": "FAKEartist2",
+      "before": null
+    },
+    "total": 5,
+    "items": [
+      {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/FAKEartist1"
+        },
+        "href": "https://api.spotify.com/v1/artists/FAKEartist1",
+        "id": "FAKEartist1",
+        "name": "Synthetic Artist 1",
+        "type": "artist",
+        "uri": "spotify:artist:FAKEartist1",
+        "followers": {
+          "href": null,
+          "total": 1001
+        },
+        "genres": [
+          "synthetic pop",
+          "fixture wave"
+        ],
+        "images": [
+          {
+            "url": "https://images.example.invalid/artist1-640.jpg",
+            "width": 640,
+            "height": 640
+          },
+          {
+            "url": "https://images.example.invalid/artist1-64.jpg",
+            "width": 64,
+            "height": 64
+          }
+        ],
+        "popularity": 41
+      },
+      {
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/FAKEartist2"
+        },
+        "href": "https://api.spotify.com/v1/artists/FAKEartist2",
+        "id": "FAKEartist2",
+        "name": "Synthetic Artist 2",
+        "type": "artist",
+        "uri": "spotify:artist:FAKEartist2",
+        "followers": {
+          "href": null,
+          "total": 1002
+        },
+        "genres": [
+          "synthetic pop",
+          "fixture wave"
+        ],
+        "images": [
+          {
+            "url": "https://images.example.invalid/artist2-640.jpg",
+            "width": 640,
+            "height": 640
+          },
+          {
+            "url": "https://images.example.invalid/artist2-64.jpg",
+            "width": 64,
+            "height": 64
+          }
+        ],
+        "popularity": 42
+      }
+    ]
+  }
+}
