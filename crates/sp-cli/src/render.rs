@@ -118,7 +118,31 @@ pub fn details(state: &AppState, now_ms: u64) -> String {
             if device.is_active { ", active" } else { "" },
         ));
     }
+    if let Some(warning) = expiry_warning(state, now_ms) {
+        out.push(format!("  warning: {warning}"));
+    }
     out.join("\n")
+}
+
+/// Days left at which the Soloist build expiry becomes a warning.
+pub const EXPIRY_WARNING_DAYS: u32 = 14;
+
+/// "N days left" for the Soloist build, once known.
+pub fn soloist_expiry(state: &AppState, now_ms: u64) -> Option<String> {
+    Some(match state.soloist_expires_in_days(now_ms)? {
+        0 => "expired or expires today — download a new soloist build".to_string(),
+        1 => "expires in 1 day".to_string(),
+        days => format!("expires in {days} days"),
+    })
+}
+
+/// The expiry line, only when it is close enough to act on.
+pub fn expiry_warning(state: &AppState, now_ms: u64) -> Option<String> {
+    let days = state.soloist_expires_in_days(now_ms)?;
+    (days <= EXPIRY_WARNING_DAYS)
+        .then(|| soloist_expiry(state, now_ms))
+        .flatten()
+        .map(|text| format!("soloist build {text}"))
 }
 
 fn queue_entry(index: usize, item: &QueueItem) -> String {
@@ -247,5 +271,37 @@ mod tests {
         assert!(!text.contains("— c"));
         assert!(text.ends_with("… 1 more"));
         assert!(queue(&AppState::default(), 5).contains("(queue is empty)"));
+    }
+
+    #[test]
+    fn expiry_is_shown_always_but_warned_about_only_when_close() {
+        const DAY: u64 = 86_400_000;
+        let now = 1_800_000_000_000;
+        let mut state = AppState::default();
+        assert_eq!(soloist_expiry(&state, now), None);
+        assert_eq!(expiry_warning(&state, now), None);
+
+        state.soloist_expires_at_ms = Some(now + 89 * DAY + 5);
+        assert_eq!(
+            soloist_expiry(&state, now).as_deref(),
+            Some("expires in 89 days")
+        );
+        assert_eq!(expiry_warning(&state, now), None);
+
+        state.soloist_expires_at_ms = Some(now + 14 * DAY);
+        assert_eq!(
+            expiry_warning(&state, now).as_deref(),
+            Some("soloist build expires in 14 days")
+        );
+        assert!(details(&state, now).contains("warning: soloist build expires in 14 days"));
+
+        state.soloist_expires_at_ms = Some(now + DAY + 1);
+        assert_eq!(
+            soloist_expiry(&state, now).as_deref(),
+            Some("expires in 1 day")
+        );
+
+        state.soloist_expires_at_ms = Some(now - DAY);
+        assert!(expiry_warning(&state, now).unwrap().contains("expired"));
     }
 }

@@ -77,9 +77,18 @@ pub struct AppState {
     /// Number of commands the backend has acknowledged (`command_result`).
     /// Lets one-shot frontends wait for a command to land.
     pub command_acks: u64,
+    /// When the installed Soloist build expires (Unix ms), once known.
+    pub soloist_expires_at_ms: Option<u64>,
 }
 
 impl AppState {
+    /// Whole days until the Soloist build expires (`0` once it has), if known.
+    pub fn soloist_expires_in_days(&self, now_ms: u64) -> Option<u32> {
+        const DAY_MS: u64 = 86_400_000;
+        self.soloist_expires_at_ms
+            .map(|at| u32::try_from(at.saturating_sub(now_ms) / DAY_MS).unwrap_or(u32::MAX))
+    }
+
     /// Position to render at `now_ms` (Unix epoch ms): the pending seek target
     /// if one is outstanding, else the locally interpolated position.
     pub fn progress_ms(&self, now_ms: u64) -> u64 {
@@ -138,6 +147,9 @@ impl AppState {
             PlayerEvent::OptionsChanged(options) => self.playback.options = options,
             PlayerEvent::ContextChanged { uri } => self.playback.context_uri = uri,
             PlayerEvent::StateInvalidated => {}
+            PlayerEvent::BuildExpiry { expires_at_ms } => {
+                self.soloist_expires_at_ms = Some(expires_at_ms);
+            }
             PlayerEvent::CommandResult { .. } => {
                 self.command_acks = self.command_acks.wrapping_add(1)
             }
@@ -292,5 +304,18 @@ mod tests {
         assert_eq!(json["playback"]["status"], "playing");
         let back: AppState = serde_json::from_value(json).unwrap();
         assert_eq!(back, playing_state());
+    }
+
+    #[test]
+    fn build_expiry_is_recorded_and_counted_in_whole_days() {
+        const DAY: u64 = 86_400_000;
+        let mut state = AppState::default();
+        assert_eq!(state.soloist_expires_in_days(0), None);
+        state.apply(PlayerEvent::BuildExpiry {
+            expires_at_ms: 10 * DAY,
+        });
+        assert_eq!(state.soloist_expires_in_days(0), Some(10));
+        assert_eq!(state.soloist_expires_in_days(DAY / 2), Some(9));
+        assert_eq!(state.soloist_expires_in_days(11 * DAY), Some(0));
     }
 }

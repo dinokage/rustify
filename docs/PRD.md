@@ -53,8 +53,8 @@ The official Spotify desktop app runs on Electron/Chromium and consumes excessiv
 | Attach to an already-running Soloist instead of spawning a second one | Implemented |
 | Build expiry (exit code `10`): stop respawning, surface an "update Soloist" notice | Implemented |
 | Loudness normalization: chosen at Soloist start-up via `--volume-normalization off\|quiet\|normal\|loud\|auto`; exposed as a setting, applied on next daemon start | Not yet (config plumbing only via `extra_args`) |
-| Surface the "build expires in N days" warning Soloist logs at start-up | Not yet (child output is currently discarded) |
-| Keep audio playing when the frontend that spawned Soloist exits while another frontend is attached | **Not yet** — a spawned daemon is killed with its parent (`ARCHITECTURE.md` §6, G1) |
+| Surface the Soloist build expiry (builds stop working 90 days after they were made) | Implemented: shown by `sp-cli status`, warned about from 14 days out |
+| Keep audio playing when the frontend that spawned Soloist exits while another frontend is attached | Implemented and verified with the real daemon (`sp-cli daemon start` / `stop`); volume is restored on the next start |
 
 ### 3.2 Catalog, Library & Playlists (via the Personal-tier Web API)
 

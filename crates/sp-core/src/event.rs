@@ -37,6 +37,11 @@ pub enum PlayerEvent {
     /// re-request a full snapshot.
     StateInvalidated,
     /// The backend accepted a command (`command_result`).
+    /// When the Soloist build stops working (builds expire 90 days after
+    /// they were made), as Unix epoch milliseconds.
+    BuildExpiry {
+        expires_at_ms: u64,
+    },
     CommandResult {
         command: String,
     },

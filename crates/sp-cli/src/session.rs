@@ -12,6 +12,8 @@ use crate::render;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const ACK_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long a just-started daemon gets to restore its stored login.
+const LOGIN_GRACE: Duration = Duration::from_secs(5);
 /// Grace period for follow-up events (volume_changed, playback_changed, ...)
 /// after a command is acknowledged.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -24,8 +26,9 @@ pub struct Session {
 }
 
 pub struct SessionOptions {
-    /// Spawn Soloist when no running daemon is discovered. One-shot commands
-    /// only attach: a daemon spawned by a short-lived process would die with it.
+    /// Spawn Soloist when no running daemon is discovered. A spawned daemon
+    /// keeps running after this process exits. One-shot playback commands
+    /// only attach, so a typo never starts a Connect device as a side effect.
     pub spawn_if_missing: bool,
     pub raw_frames: bool,
 }
@@ -42,6 +45,10 @@ impl Session {
             device_name: config.device_name.clone(),
             spawn_if_missing: options.spawn_if_missing,
             raw_frames: raw_tx,
+            // A daemon we start outlives this process (the default), so its
+            // output needs somewhere to go.
+            log_file: sp_core::config::soloist_log_file().ok(),
+            volume_file: sp_core::config::volume_file().ok(),
             ..SoloistConfig::default()
         });
         let (actor, core) = CoreActor::new(backend.events, backend.commands);
@@ -71,13 +78,27 @@ impl Session {
             Err(_) => {
                 let status = render::soloist_status(&self.state.borrow().soloist);
                 bail!(
-                    "timed out waiting for soloist ({status}); is it running? try `sp-cli watch`"
+                    "timed out waiting for soloist ({status}); is it running? try `sp-cli daemon start`"
                 );
             }
         };
         if state.soloist.is_terminal() {
             bail!("{}", render::soloist_status(&state.soloist));
         }
+        // A freshly started daemon reports "logged out" for a moment while it
+        // restores its stored session (about 0.6 s in practice).
+        let state = if state.device.as_ref().is_some_and(|d| d.logged_in) {
+            state
+        } else {
+            let _ = tokio::time::timeout(
+                LOGIN_GRACE,
+                self.state.wait_for(|s| {
+                    s.soloist.is_terminal() || s.device.as_ref().is_some_and(|d| d.logged_in)
+                }),
+            )
+            .await;
+            self.state.borrow().clone()
+        };
         if !state.device.as_ref().is_some_and(|d| d.logged_in) {
             bail!(
                 "soloist is not logged in — pair it once with: soloist -n \"{}\" --pair",

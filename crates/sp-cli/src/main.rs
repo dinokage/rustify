@@ -117,6 +117,20 @@ enum Command {
     Raw {
         path: String,
     },
+    /// Start or stop the Soloist daemon. A daemon started here keeps running
+    /// after this command (and any frontend) exits.
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DaemonAction {
+    /// Start Soloist if it is not running, and wait until it is connected.
+    Start,
+    /// Stop the running Soloist daemon (playback stops for every frontend).
+    Stop,
 }
 
 #[tokio::main]
@@ -186,12 +200,52 @@ async fn run(cli: Cli) -> Result<()> {
             limit,
         } => webapi::search(&config, &query.join(" "), &types, limit).await,
         Command::Raw { path } => webapi::raw(&config, &path).await,
+        Command::Daemon { action } => daemon(&config, action).await,
         playback => {
             let command = playback_intent(playback)?;
             let mut session = attach(&config);
             session.wait_ready().await?;
             let state = session.execute(command, true).await?;
             println!("{}", render::details(&state, now_unix_ms()));
+            Ok(())
+        }
+    }
+}
+
+async fn daemon(config: &Config, action: DaemonAction) -> Result<()> {
+    let data_dir = sp_soloist::resolve_data_dir(None)?;
+    match action {
+        DaemonAction::Start => {
+            let already = sp_soloist::discover(&data_dir).await?.is_some();
+            let mut session = Session::start(
+                config,
+                SessionOptions {
+                    spawn_if_missing: true,
+                    raw_frames: false,
+                },
+            );
+            let state = session.wait_ready().await?;
+            println!(
+                "soloist: {} ({})",
+                render::soloist_status(&state.soloist),
+                if already {
+                    "was already running"
+                } else {
+                    "started; it keeps running until `sp-cli daemon stop`"
+                }
+            );
+            if !already && let Ok(log) = sp_core::config::soloist_log_file() {
+                println!("log: {}", log.display());
+            }
+            Ok(())
+        }
+        DaemonAction::Stop => {
+            match sp_soloist::stop_daemon(&data_dir, Duration::from_secs(10)).await? {
+                sp_soloist::StopOutcome::Stopped { pid } => {
+                    println!("soloist: stopped (pid {pid})")
+                }
+                sp_soloist::StopOutcome::NotRunning => println!("soloist: not running"),
+            }
             Ok(())
         }
     }
@@ -275,14 +329,29 @@ async fn status(config: &Config) -> Result<()> {
     };
     match discovered {
         Ok(Some(addr)) => println!("soloist: running, WebSocket at ws://{addr}"),
-        Ok(None) => println!("soloist: not running (`sp-cli watch` will start it)"),
+        Ok(None) => println!("soloist: not running (start it with `sp-cli daemon start`)"),
         Err(error) => println!("soloist: {error}"),
     }
     println!("web api: {}", webapi::status_line(config).await);
 
     let mut session = attach(config);
     match session.wait_ready().await {
-        Ok(state) => println!("{}", render::details(&state, now_unix_ms())),
+        Ok(_) => {
+            // The build date arrives from a side task; give it a moment.
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                session
+                    .state
+                    .wait_for(|s| s.soloist_expires_at_ms.is_some()),
+            )
+            .await;
+            let state = session.state.borrow().clone();
+            let now = now_unix_ms();
+            if let Some(expiry) = render::soloist_expiry(&state, now) {
+                println!("soloist build: {expiry}");
+            }
+            println!("{}", render::details(&state, now));
+        }
         Err(error) => println!("playback: {error:#}"),
     }
     Ok(())

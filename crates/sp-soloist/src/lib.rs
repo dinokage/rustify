@@ -16,15 +16,19 @@
 //! # }
 //! ```
 
+pub mod build;
 pub mod client;
 pub mod config;
+pub mod daemon;
 pub mod discovery;
 pub mod error;
 pub mod paths;
 pub mod protocol;
 pub mod supervisor;
 
+pub use build::{BUILD_LIFETIME, build_expiry_ms, expiry_from_version, parse_build_timestamp};
 pub use config::{EXIT_CODE_EXPIRED, INTEGRATOR_NAME, SoloistConfig};
+pub use daemon::{PID_FILE, StopOutcome, read_pid, stop_daemon};
 pub use discovery::{
     WS_ADDR_FILE, WS_PORT_FILE, discover, discover_with_timeout, ensure_loopback,
     ensure_loopback_addr, parse_ws_addr, parse_ws_port, probe, read_endpoint,

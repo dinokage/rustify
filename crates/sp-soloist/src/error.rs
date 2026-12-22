@@ -36,6 +36,9 @@ pub enum SoloistError {
     Spawn(#[source] std::io::Error),
     #[error("websocket error: {0}")]
     WebSocket(#[source] Box<tokio_tungstenite::tungstenite::Error>),
+    /// The daemon could not be asked to stop.
+    #[error("could not stop soloist: {0}")]
+    Stop(String),
     #[error("timed out {0}")]
     Timeout(&'static str),
     /// An inbound frame was not a JSON object with a string `"type"`.

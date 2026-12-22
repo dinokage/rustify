@@ -22,6 +22,7 @@ cargo run -p sp-cli -- <subcommand>      # see ARCHITECTURE.md §3.5
 ### Working next to a live daemon
 The user usually has Soloist running and is listening to music.
 - Read-only commands are always fine: `sp-cli status`, `watch`, `queue`, `soloist ctl status|now|queue|trace`.
+- `sp-cli daemon stop` terminates the daemon for every frontend; never run it against a daemon you did not start unless asked.
 - Do **not** send playback-changing commands (`play`, `pause`, `next`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`, `deactivate`), start, or stop the daemon unless asked.
 - To learn what `soloist ctl` sends without side effects, point it at a throwaway listener: `soloist ctl -w 127.0.0.1:<port> <command>`.
 - Never touch the OS keychain from tests or exploratory runs.

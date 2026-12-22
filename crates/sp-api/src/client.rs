@@ -120,7 +120,20 @@ pub struct ApiClient<T: TokenSource> {
     clock: Clock,
     /// Deadline of the active quota cooldown, if any.
     cooldown: Arc<Mutex<Option<Instant>>>,
+    /// Cooldown deadline shared with other processes, if configured.
+    shared: Option<Arc<SharedCooldown>>,
 }
+
+/// A file holding the quota cooldown deadline (Unix ms) so every process
+/// using the same developer app backs off together.
+struct SharedCooldown {
+    path: std::path::PathBuf,
+    /// When the file was last consulted (throttles reads).
+    last_read: Mutex<Option<Instant>>,
+}
+
+/// Minimum interval between reads of the shared cooldown file.
+const SHARED_COOLDOWN_POLL: Duration = Duration::from_secs(5);
 
 impl<T: TokenSource> Clone for ApiClient<T> {
     fn clone(&self) -> Self {
@@ -130,6 +143,7 @@ impl<T: TokenSource> Clone for ApiClient<T> {
             tokens: Arc::clone(&self.tokens),
             clock: Arc::clone(&self.clock),
             cooldown: Arc::clone(&self.cooldown),
+            shared: self.shared.clone(),
         }
     }
 }
@@ -164,7 +178,21 @@ impl<T: TokenSource> ApiClient<T> {
             tokens: Arc::new(token_source),
             clock: Arc::new(Instant::now),
             cooldown: Arc::new(Mutex::new(None)),
+            shared: None,
         })
+    }
+
+    /// Shares the quota cooldown with other processes through `path` (a tiny
+    /// file holding the deadline as Unix milliseconds). A lockout one process
+    /// runs into then stops the others within a few seconds, instead of each
+    /// spending a request to rediscover it. The file is read at most every
+    /// 5 s and written only when a lockout starts or is cleared.
+    pub fn with_cooldown_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.shared = Some(Arc::new(SharedCooldown {
+            path: path.into(),
+            last_read: Mutex::new(None),
+        }));
+        self
     }
 
     /// Overrides the base URL (tests, proxies). Must be `https`, or `http` on a
@@ -187,6 +215,7 @@ impl<T: TokenSource> ApiClient<T> {
     /// Time left until requests are attempted again after a
     /// [`ApiError::QuotaExceeded`]; `None` when no cooldown is active.
     pub fn quota_cooldown_remaining(&self) -> Option<Duration> {
+        self.import_shared_cooldown();
         let mut cooldown = self.lock_cooldown();
         let deadline = (*cooldown)?;
         let remaining = deadline.saturating_duration_since((self.clock)());
@@ -201,6 +230,12 @@ impl<T: TokenSource> ApiClient<T> {
     /// Ends an active quota cooldown early (e.g. on an explicit user retry).
     pub fn clear_quota_cooldown(&self) {
         *self.lock_cooldown() = None;
+        if let Some(shared) = &self.shared
+            && let Err(error) = std::fs::remove_file(&shared.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(%error, "could not remove the shared quota cooldown file");
+        }
     }
 
     // ----------------------------------------------------------------- search
@@ -711,6 +746,59 @@ impl<T: TokenSource> ApiClient<T> {
         let mut cooldown = self.lock_cooldown();
         // Never shorten a cooldown that is already running.
         if cooldown.is_none_or(|current| deadline > current) {
+            *cooldown = Some(deadline);
+        }
+        drop(cooldown);
+        if let Some(shared) = &self.shared {
+            let deadline_ms =
+                sp_core::now_unix_ms().saturating_add(retry_after_secs.saturating_mul(1000));
+            let written = shared
+                .path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&shared.path, deadline_ms.to_string()));
+            if let Err(error) = written {
+                warn!(%error, "could not write the shared quota cooldown file");
+            }
+        }
+    }
+
+    /// Adopts a cooldown another process recorded, if it ends later than ours.
+    fn import_shared_cooldown(&self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let now = (self.clock)();
+        {
+            let mut last_read = shared
+                .last_read
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last_read.is_some_and(|at| now.saturating_duration_since(at) < SHARED_COOLDOWN_POLL)
+            {
+                return;
+            }
+            *last_read = Some(now);
+        }
+        let Some(deadline_ms) = std::fs::read_to_string(&shared.path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+        else {
+            return;
+        };
+        let remaining_ms = deadline_ms.saturating_sub(sp_core::now_unix_ms());
+        if remaining_ms == 0 {
+            return;
+        }
+        let Some(deadline) = now.checked_add(Duration::from_millis(remaining_ms)) else {
+            return;
+        };
+        let mut cooldown = self.lock_cooldown();
+        if cooldown.is_none_or(|current| deadline > current) {
+            debug!(
+                remaining_ms,
+                "adopting a quota cooldown recorded by another process"
+            );
             *cooldown = Some(deadline);
         }
     }

@@ -41,6 +41,10 @@ fn config(data_dir: &Path) -> SoloistConfig {
         data_dir: Some(data_dir.to_path_buf()),
         // Tests must opt in to spawning, and then only ever with a fake binary.
         spawn_if_missing: false,
+        // Fake daemons must never outlive their test unless it says so.
+        keep_daemon_running: false,
+        // Fake binaries are scripts; never run them an extra time for --version.
+        report_build_expiry: false,
         port_wait_timeout: Duration::from_millis(400),
         port_poll_interval: Duration::from_millis(10),
         probe_timeout: Duration::from_millis(300),
@@ -760,5 +764,146 @@ async fn expiry_during_a_session_is_terminal() {
         None
     );
     finished(task).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kept_daemon_survives_shutdown_logs_to_a_file_and_can_be_stopped() {
+    let dir = temp_dir("keep");
+    let mut daemon = MockDaemon::bind().await;
+    let port = daemon.port;
+    let d = dir.display();
+    // Like the real daemon: writes soloist.pid, exits on SIGTERM.
+    let body = format!(
+        "echo $$ > '{d}/soloist.pid'
+echo 'fake daemon up'
+trap 'exit 0' TERM
+         echo 127.0.0.1 > '{d}/ws.addr'
+echo {port} > '{d}/ws.port'
+         while :; do sleep 0.05; done"
+    );
+    let log = dir.join("logs").join("soloist.log");
+    let mut config = config(&dir);
+    config.spawn_if_missing = true;
+    config.keep_daemon_running = true;
+    config.log_file = Some(log.clone());
+    config.port_wait_timeout = Duration::from_secs(5);
+    config.binary = Some(script(&dir, "soloist", &body));
+
+    let SoloistBackend {
+        commands,
+        mut events,
+        task,
+    } = sp_soloist::spawn(config);
+    let mut ws = daemon.accept().await;
+    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    wait_for(&mut events, |event| {
+        *event == PlayerEvent::Status(SoloistStatus::Connected)
+    })
+    .await;
+
+    let pid = sp_soloist::read_pid(&dir).await.unwrap().unwrap();
+    drop(commands);
+    finished(task).await;
+
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(alive, "a kept daemon must outlive the backend");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().trim(),
+        "fake daemon up"
+    );
+
+    assert_eq!(
+        sp_soloist::stop_daemon(&dir, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        sp_soloist::StopOutcome::Stopped { pid }
+    );
+    // The pid file is stale now; a second stop finds nothing to do.
+    assert_eq!(
+        sp_soloist::stop_daemon(&dir, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        sp_soloist::StopOutcome::NotRunning
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn stopping_without_a_pid_file_is_a_no_op() {
+    let dir = temp_dir("nopid");
+    assert_eq!(
+        sp_soloist::stop_daemon(&dir, Duration::from_secs(1))
+            .await
+            .unwrap(),
+        sp_soloist::StopOutcome::NotRunning
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reports_build_expiry_restores_the_saved_volume_and_saves_changes() {
+    let dir = temp_dir("volume");
+    let mut daemon = MockDaemon::bind().await;
+    let port = daemon.port;
+    let d = dir.display();
+    let body = format!(
+        "if [ \"$1\" = --version ]; then\n  echo 'soloist 9.9 build 1797897691 (20261222) (gabc) (test/none)'\n  exit 0\nfi\n\
+         for a in \"$@\"; do echo \"$a\" >> '{d}/args'; done\n\
+         echo 127.0.0.1 > '{d}/ws.addr'\necho {port} > '{d}/ws.port'\nexec sleep 30"
+    );
+    let volume_file = dir.join("state").join("volume");
+    std::fs::create_dir_all(volume_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &volume_file,
+        "73
+",
+    )
+    .unwrap();
+    let mut config = config(&dir);
+    config.spawn_if_missing = true;
+    config.report_build_expiry = true;
+    config.volume_file = Some(volume_file.clone());
+    config.port_wait_timeout = Duration::from_secs(5);
+    config.binary = Some(script(&dir, "soloist", &body));
+
+    let SoloistBackend {
+        commands,
+        mut events,
+        task,
+    } = sp_soloist::spawn(config);
+    let mut ws = daemon.accept().await;
+    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+
+    // Build expiry (build time + 90 days) and the volume event both arrive.
+    ws.send(Message::text(r#"{"type":"volume_changed","volume":55}"#))
+        .await
+        .unwrap();
+    let (mut expiry, mut volume) = (None, None);
+    while expiry.is_none() || volume.is_none() {
+        match next_event(&mut events).await {
+            PlayerEvent::BuildExpiry { expires_at_ms } => expiry = Some(expires_at_ms),
+            PlayerEvent::VolumeChanged { volume: v } => volume = Some(v),
+            _ => {}
+        }
+    }
+    assert_eq!(expiry, Some((1_797_897_691 + 90 * 86_400) * 1000));
+    assert_eq!(volume, Some(55));
+
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(&args[args.len() - 2..], ["--initial-volume", "73"]);
+
+    // Shutdown flushes the newest volume.
+    drop(commands);
+    finished(task).await;
+    assert_eq!(std::fs::read_to_string(&volume_file).unwrap(), "55");
     std::fs::remove_dir_all(&dir).unwrap();
 }

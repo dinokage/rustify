@@ -5,6 +5,8 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use sp_core::{PlayerCommand, PlayerEvent, SoloistStatus};
@@ -19,6 +21,15 @@ use crate::discovery;
 use crate::error::SoloistError;
 use crate::paths;
 use crate::protocol::encode_command;
+
+/// "No volume seen yet" marker (real volumes are 0..=100).
+const VOLUME_UNKNOWN: u8 = u8::MAX;
+/// How often a changed volume is written to `volume_file`.
+const VOLUME_SAVE_INTERVAL: Duration = Duration::from_millis(250);
+/// Time allowed for `soloist --version`.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+/// The daemon log is started afresh once it grows past this.
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 /// How long a spawned daemon gets to die after being killed at shutdown.
 const KILL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -43,11 +54,16 @@ pub struct SoloistBackend {
 pub fn spawn(config: SoloistConfig) -> SoloistBackend {
     let (commands, command_rx) = mpsc::channel(config.command_buffer.max(1));
     let (event_tx, events) = mpsc::channel(config.event_buffer.max(1));
+    if config.report_build_expiry {
+        tokio::spawn(report_build_expiry(config.binary.clone(), event_tx.clone()));
+    }
     let supervisor = Supervisor {
         config,
         commands: command_rx,
         events: event_tx,
         child: None,
+        volume: Arc::new(AtomicU8::new(VOLUME_UNKNOWN)),
+        saved_volume: VOLUME_UNKNOWN,
     };
     SoloistBackend {
         commands,
@@ -70,8 +86,13 @@ struct Supervisor {
     config: SoloistConfig,
     commands: mpsc::Receiver<PlayerCommand>,
     events: mpsc::Sender<PlayerEvent>,
-    /// The daemon process, only if *we* spawned it. `kill_on_drop` is set.
+    /// The daemon process, only if *we* spawned it. Killed on shutdown unless
+    /// `keep_daemon_running` is set.
     child: Option<Child>,
+    /// Last volume the daemon reported (`VOLUME_UNKNOWN` until one arrives).
+    volume: Arc<AtomicU8>,
+    /// The value last written to `volume_file`.
+    saved_volume: u8,
 }
 
 impl Supervisor {
@@ -130,8 +151,41 @@ impl Supervisor {
         self.events.send(PlayerEvent::Status(status)).await.is_ok()
     }
 
-    /// Kills a daemon we spawned. An attached daemon is never touched.
+    /// Writes the last seen volume to `volume_file` if it changed.
+    async fn persist_volume(&mut self) {
+        let Some(path) = self.config.volume_file.clone() else {
+            return;
+        };
+        let volume = self.volume.load(Ordering::Relaxed);
+        if volume == VOLUME_UNKNOWN || volume == self.saved_volume {
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        match tokio::fs::write(&path, volume.to_string()).await {
+            Ok(()) => self.saved_volume = volume,
+            Err(error) => debug!(%error, path = %path.display(), "could not save the volume"),
+        }
+    }
+
+    /// The volume to start a daemon with, if one was saved.
+    async fn saved_initial_volume(&self) -> Option<u8> {
+        let path = self.config.volume_file.as_ref()?;
+        let text = tokio::fs::read_to_string(path).await.ok()?;
+        text.trim().parse::<u8>().ok().filter(|v| *v <= 100)
+    }
+
+    /// Kills a daemon we spawned, unless it is meant to outlive us. An
+    /// attached daemon is never touched.
     async fn stop(&mut self) {
+        self.persist_volume().await;
+        if self.config.keep_daemon_running {
+            if let Some(child) = self.child.take() {
+                info!(pid = ?child.id(), "leaving the soloist daemon running");
+            }
+            return;
+        }
         if let Some(mut child) = self.child.take() {
             info!("stopping the soloist daemon we spawned");
             if let Err(error) = child.start_kill() {
@@ -242,13 +296,22 @@ impl Supervisor {
             Ok(Err(_)) => return Err(Flow::Terminal(SoloistStatus::BinaryNotFound)),
             Err(error) => return Err(Flow::Retry(format!("binary lookup failed: {error}"))),
         };
+        let (stdout, stderr) = daemon_output(self.config.log_file.as_deref());
+        let keep = self.config.keep_daemon_running;
+        let initial_volume = self.saved_initial_volume().await;
         let mut command = Command::new(&binary);
+        command.args(self.config.spawn_args());
+        if let Some(volume) = initial_volume {
+            command.arg("--initial-volume").arg(volume.to_string());
+        }
         command
-            .args(self.config.spawn_args())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stdout(stdout)
+            .stderr(stderr)
+            .kill_on_drop(!keep);
+        if keep {
+            detach(&mut command);
+        }
         match command.spawn() {
             Ok(child) => {
                 info!(binary = %binary.display(), pid = ?child.id(), "spawned soloist");
@@ -268,7 +331,13 @@ impl Supervisor {
             return Flow::Shutdown;
         }
         info!("connected to soloist");
-        let mut session = Session::start(ws, self.events.clone(), self.config.raw_frames.clone());
+        let mut session = Session::start(
+            ws,
+            self.events.clone(),
+            self.config.raw_frames.clone(),
+            Arc::clone(&self.volume),
+        );
+        let mut save_tick = tokio::time::interval(VOLUME_SAVE_INTERVAL);
         // Soloist pushes auth_state / playback_state by itself; the queue must be asked for.
         for frame in encode_command(&PlayerCommand::GetQueue { limit: 0 }) {
             if !session.send(frame).await {
@@ -277,6 +346,7 @@ impl Supervisor {
         }
         loop {
             tokio::select! {
+                _ = save_tick.tick() => self.persist_volume().await,
                 command = self.commands.recv() => match command {
                     None => {
                         session.shutdown().await;
@@ -353,4 +423,79 @@ async fn wait_for_endpoint(
     tokio::time::timeout(timeout, poll)
         .await
         .map_err(|_| SoloistError::Timeout("waiting for soloist to publish ws.port"))?
+}
+
+/// Looks the build date up once and tells the core when the build expires.
+async fn report_build_expiry(binary: Option<PathBuf>, events: mpsc::Sender<PlayerEvent>) {
+    let resolved =
+        tokio::task::spawn_blocking(move || paths::resolve_binary(binary.as_deref())).await;
+    let Ok(Ok(binary)) = resolved else {
+        return;
+    };
+    match crate::build::build_expiry_ms(&binary, VERSION_TIMEOUT).await {
+        Some(expires_at_ms) => {
+            let _ = events
+                .send(PlayerEvent::BuildExpiry { expires_at_ms })
+                .await;
+        }
+        None => debug!(binary = %binary.display(), "could not read the soloist build date"),
+    }
+}
+
+/// Puts the daemon in its own process group so a Ctrl-C aimed at the frontend
+/// (delivered to the whole foreground group) does not also stop playback.
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    command.process_group(0);
+}
+
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn detach(_command: &mut Command) {}
+
+/// Opens the daemon log for appending; falls back to discarding the output.
+fn daemon_output(log_file: Option<&std::path::Path>) -> (Stdio, Stdio) {
+    let Some(path) = log_file else {
+        return (Stdio::null(), Stdio::null());
+    };
+    let open = || -> io::Result<(std::fs::File, std::fs::File)> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Soloist logs the account's username, so keep the file private, and
+        // start it afresh rather than letting it grow without bound.
+        let oversized = std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX_BYTES);
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true);
+        if oversized {
+            options.write(true).truncate(true);
+        } else {
+            options.append(true);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok((file.try_clone()?, file))
+    };
+    match open() {
+        Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
+        Err(error) => {
+            warn!(path = %path.display(), %error, "cannot open the soloist log; discarding daemon output");
+            (Stdio::null(), Stdio::null())
+        }
+    }
 }

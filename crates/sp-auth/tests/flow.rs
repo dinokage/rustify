@@ -834,3 +834,86 @@ fn errors_and_config_are_send_sync() {
     assert_send_sync::<AuthError>();
     assert_send_sync::<sp_auth::PendingLogin>();
 }
+
+// ------------------------------------------------ several processes, one session
+
+/// Another process rotated the refresh token while our request was in flight:
+/// Spotify rejects the token we sent, but the store already holds its
+/// successor. The session must survive.
+#[tokio::test]
+async fn invalid_grant_with_a_newer_stored_token_retries_instead_of_wiping() {
+    let shared: Arc<Mutex<Option<Arc<MemoryStore>>>> = Arc::new(Mutex::new(None));
+    let peer = Arc::clone(&shared);
+    let server = MockTokenServer::start(Duration::ZERO, move |_, body| {
+        if body.contains("REFRESH-OLD") {
+            // The "other process" finishes its rotation before we hear back.
+            if let Some(store) = peer.lock().unwrap().as_ref() {
+                store.set(REFRESH_TOKEN_KEY, "REFRESH-NEW").unwrap();
+            }
+            (400, r#"{"error":"invalid_grant"}"#.into())
+        } else {
+            (200, token_json("ACCESS-FROM-NEW", None))
+        }
+    })
+    .await;
+    let h = Harness::new(&server.url);
+    h.seed_session("REFRESH-OLD", T0);
+    *shared.lock().unwrap() = Some(Arc::clone(&h.store));
+
+    assert_eq!(h.manager.access_token().await.unwrap(), "ACCESS-FROM-NEW");
+    assert_eq!(server.hits(), 2);
+    assert!(server.body(1).contains("REFRESH-NEW"));
+    assert_eq!(h.stored_refresh_token().as_deref(), Some("REFRESH-NEW"));
+    assert!(h.meta_path.exists());
+    assert!(matches!(
+        h.manager.state().await,
+        AuthState::LoggedIn { .. }
+    ));
+}
+
+/// Two managers standing in for two frontends: same store, same lock file,
+/// and a server that rotates the refresh token on every use and rejects a
+/// spent one. The lock must make them take turns, so no spent token is ever
+/// sent.
+#[tokio::test]
+async fn concurrent_refreshes_from_two_managers_take_turns() {
+    let current = Arc::new(Mutex::new(0u32));
+    let spent_token_seen = Arc::new(AtomicUsize::new(0));
+    let (cur, spent) = (Arc::clone(&current), Arc::clone(&spent_token_seen));
+    let server = MockTokenServer::start(Duration::from_millis(80), move |_, body| {
+        let mut n = cur.lock().unwrap();
+        if body.contains(&format!("ROT-{}", *n)) {
+            *n += 1;
+            (
+                200,
+                token_json(&format!("ACCESS-{}", *n), Some(&format!("ROT-{}", *n))),
+            )
+        } else {
+            spent.fetch_add(1, Ordering::SeqCst);
+            (400, r#"{"error":"invalid_grant"}"#.into())
+        }
+    })
+    .await;
+
+    let meta_path = scratch_dir().join("auth_meta.json");
+    let store = Arc::new(MemoryStore::new());
+    store.set(REFRESH_TOKEN_KEY, "ROT-0").unwrap();
+    let make = || {
+        let mut config = AuthConfig::new("test-client-id", 0, &meta_path).unwrap();
+        config.token_url = server.url.clone();
+        config.http_timeout = Duration::from_secs(10);
+        AuthManager::with_store(config, store.clone())
+    };
+    let (a, b) = (make(), make());
+
+    let (ra, rb) = tokio::join!(a.access_token(), b.access_token());
+    let mut tokens = [ra.unwrap(), rb.unwrap()];
+    tokens.sort();
+    assert_eq!(tokens, ["ACCESS-1", "ACCESS-2"]);
+    assert_eq!(server.hits(), 2);
+    assert_eq!(spent_token_seen.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        store.get(REFRESH_TOKEN_KEY).unwrap().as_deref(),
+        Some("ROT-2")
+    );
+}

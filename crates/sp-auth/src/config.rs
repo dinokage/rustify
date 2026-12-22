@@ -13,6 +13,8 @@ pub const DEFAULT_CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// File name of the non-secret auth metadata inside the data directory.
 pub const META_FILE_NAME: &str = "auth_meta.json";
+/// File name of the cross-process refresh lock, next to the metadata file.
+pub const LOCK_FILE_NAME: &str = "auth.lock";
 
 /// Scopes requested at login (ARCHITECTURE §3.3).
 ///
@@ -56,6 +58,9 @@ pub struct AuthConfig {
     pub http_timeout: Duration,
     /// Location of the non-secret `auth_meta.json`.
     pub meta_path: PathBuf,
+    /// Advisory lock file serialising token refreshes across processes that
+    /// share one keyring entry (defaults to `auth.lock` next to `meta_path`).
+    pub lock_path: PathBuf,
 }
 
 impl AuthConfig {
@@ -69,6 +74,8 @@ impl AuthConfig {
         if client_id.is_empty() {
             return Err(AuthError::MissingClientId);
         }
+        let meta_path = meta_path.into();
+        let lock_path = meta_path.with_file_name(LOCK_FILE_NAME);
         Ok(Self {
             client_id,
             redirect_port,
@@ -76,7 +83,8 @@ impl AuthConfig {
             token_url: DEFAULT_TOKEN_URL.to_string(),
             callback_timeout: DEFAULT_CALLBACK_TIMEOUT,
             http_timeout: DEFAULT_HTTP_TIMEOUT,
-            meta_path: meta_path.into(),
+            meta_path,
+            lock_path,
         })
     }
 
@@ -150,6 +158,8 @@ mod tests {
         assert_eq!(auth.token_url, "https://accounts.spotify.com/api/token");
         assert_eq!(auth.callback_timeout, Duration::from_secs(300));
         assert!(auth.meta_path.ends_with("auth_meta.json"));
+        assert!(auth.lock_path.ends_with("auth.lock"));
+        assert_eq!(auth.lock_path.parent(), auth.meta_path.parent());
         assert_eq!(
             AuthConfig::redirect_uri_for(8000),
             "http://127.0.0.1:8000/callback"

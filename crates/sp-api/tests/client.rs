@@ -1067,3 +1067,50 @@ async fn raw_get_rejects_absolute_urls_before_touching_token_or_network() {
         "rejected before a token is even fetched"
     );
 }
+
+#[tokio::test]
+async fn quota_cooldown_is_shared_between_clients_through_a_file() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("sp-api-cooldown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("quota_cooldown");
+
+    let server = MockServer::sequence(vec![
+        MockResponse::new(429, fixture(QUOTA_BODY)).header("Retry-After", "120"),
+        MockResponse::fixture("me.json"),
+    ])
+    .await;
+    // Two clients standing in for two frontend processes.
+    let (first, _) = client_for(&server);
+    let first = first.with_cooldown_file(&file);
+    let (second, second_tokens) = client_for(&server);
+    let second = second.with_cooldown_file(&file);
+
+    assert!(matches!(
+        first.me().await,
+        Err(ApiError::QuotaExceeded {
+            retry_after_secs: 120
+        })
+    ));
+    assert_eq!(server.hits(), 1);
+
+    // The second one backs off without spending a request or a token.
+    let remaining = second.quota_cooldown_remaining().expect("shared cooldown");
+    assert!(remaining > Duration::from_secs(110) && remaining <= Duration::from_secs(120));
+    assert!(matches!(
+        second.me().await,
+        Err(ApiError::QuotaExceeded { .. })
+    ));
+    assert_eq!(server.hits(), 1);
+    assert_eq!(second_tokens.accesses(), 0);
+
+    // Clearing removes the file, so a client started later is not held back.
+    first.clear_quota_cooldown();
+    assert!(!file.exists());
+    let (third, _) = client_for(&server);
+    let third = third.with_cooldown_file(&file);
+    assert_eq!(third.quota_cooldown_remaining(), None);
+    assert!(third.me().await.is_ok());
+    assert_eq!(server.hits(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

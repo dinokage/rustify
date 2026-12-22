@@ -22,7 +22,11 @@ fn auth_manager(config: &Config) -> Result<AuthManager> {
 }
 
 fn api_client(config: &Config) -> Result<ApiClient<AuthManager>> {
-    Ok(ApiClient::new(auth_manager(config)?)?)
+    let client = ApiClient::new(auth_manager(config)?)?;
+    Ok(match sp_core::config::quota_cooldown_file() {
+        Ok(path) => client.with_cooldown_file(path),
+        Err(_) => client,
+    })
 }
 
 /// One-line Web API session summary for `status`; never fails.

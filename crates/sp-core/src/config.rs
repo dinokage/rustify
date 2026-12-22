@@ -56,6 +56,21 @@ pub fn log_file() -> Result<PathBuf, CoreError> {
     Ok(data_dir()?.join("spotify-rust.log"))
 }
 
+/// `<data_dir>/soloist.log` — stdout/stderr of a Soloist daemon we spawned.
+pub fn soloist_log_file() -> Result<PathBuf, CoreError> {
+    Ok(data_dir()?.join("soloist.log"))
+}
+
+/// `<data_dir>/volume` — last volume seen, restored when we start Soloist.
+pub fn volume_file() -> Result<PathBuf, CoreError> {
+    Ok(data_dir()?.join("volume"))
+}
+
+/// `<data_dir>/quota_cooldown` — Web API lockout deadline shared by all frontends.
+pub fn quota_cooldown_file() -> Result<PathBuf, CoreError> {
+    Ok(data_dir()?.join("quota_cooldown"))
+}
+
 /// User configuration. Contains no secrets: the OAuth client id of a PKCE app
 /// is public, and tokens live only in the OS keyring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

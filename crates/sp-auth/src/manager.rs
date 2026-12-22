@@ -24,6 +24,11 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// A cached access token is reused only while it has more than this left.
 const ACCESS_TOKEN_MARGIN_MS: u64 = 60_000;
 
+/// How often a contended cross-process refresh lock is retried.
+const LOCK_POLL: Duration = Duration::from_millis(25);
+/// Extra wait on top of the HTTP timeout before refreshing without the lock.
+const LOCK_GRACE: Duration = Duration::from_secs(5);
+
 /// Owns the OAuth session. Cheap to clone; all clones share one token cache
 /// and one refresh lock.
 #[derive(Clone)]
@@ -287,47 +292,124 @@ impl Inner {
         if self.needs_reauth.load(Ordering::SeqCst) {
             return Err(AuthError::NeedsReauth);
         }
-        let Some(refresh_token) = self.store_get().await? else {
-            *cache = None;
-            return Err(AuthError::NotLoggedIn);
-        };
+        // Other processes (a second frontend) share the keyring entry. Hold a
+        // cross-process lock so only one of us spends the refresh token, and
+        // read the token only after the lock is ours.
+        let _process_lock = self.lock_across_processes().await;
 
-        let result = token::refresh(
-            self.client()?,
-            &self.config.token_url,
-            &self.config.client_id,
-            &refresh_token,
-        )
-        .await;
-        match result {
-            Ok(response) => {
-                // Spotify may rotate the refresh token; authorized_at is
-                // deliberately left at the original authorization time.
-                if let Some(rotated) = response.refresh_token.as_ref()
-                    && !rotated.is_empty()
-                    && *rotated != refresh_token
-                {
-                    self.store_set(rotated.clone()).await?;
-                    tracing::debug!("stored rotated refresh token");
-                }
-                tracing::debug!("access token refreshed");
-                Ok(self.cache_token(&mut cache, &response))
-            }
-            Err(TokenFailure::InvalidGrant { .. }) => {
-                tracing::warn!(
-                    "refresh token rejected (invalid_grant); clearing stored credentials"
-                );
+        // A token Spotify already rejected in this call.
+        let mut rejected: Option<String> = None;
+        loop {
+            let Some(refresh_token) = self.store_get().await? else {
                 *cache = None;
-                self.needs_reauth.store(true, Ordering::SeqCst);
-                if let Err(error) = self.store_delete().await {
-                    tracing::warn!(%error, "failed to delete the rejected refresh token");
+                if rejected.is_some() {
+                    self.needs_reauth.store(true, Ordering::SeqCst);
+                    return Err(AuthError::NeedsReauth);
                 }
-                if let Err(error) = meta::remove(&self.config.meta_path).await {
-                    tracing::warn!(%error, "failed to delete auth metadata");
-                }
-                Err(AuthError::NeedsReauth)
+                return Err(AuthError::NotLoggedIn);
+            };
+            if rejected.as_deref() == Some(refresh_token.as_str()) {
+                return Err(self.discard_session(&mut cache).await);
             }
-            Err(TokenFailure::Other(error)) => Err(error),
+
+            let result = token::refresh(
+                self.client()?,
+                &self.config.token_url,
+                &self.config.client_id,
+                &refresh_token,
+            )
+            .await;
+            match result {
+                Ok(response) => {
+                    // Spotify may rotate the refresh token; authorized_at is
+                    // deliberately left at the original authorization time.
+                    if let Some(rotated) = response.refresh_token.as_ref()
+                        && !rotated.is_empty()
+                        && *rotated != refresh_token
+                    {
+                        self.store_set(rotated.clone()).await?;
+                        tracing::debug!("stored rotated refresh token");
+                    }
+                    tracing::debug!("access token refreshed");
+                    return Ok(self.cache_token(&mut cache, &response));
+                }
+                Err(TokenFailure::InvalidGrant { .. }) if rejected.is_none() => {
+                    // Before giving the session up, look again: a process that
+                    // does not take the lock may have rotated the token while
+                    // our request was in flight. The next pass discards the
+                    // session if the stored token is still the rejected one.
+                    tracing::debug!("refresh token rejected; re-reading the secret store");
+                    rejected = Some(refresh_token);
+                }
+                Err(TokenFailure::InvalidGrant { .. }) => {
+                    return Err(self.discard_session(&mut cache).await);
+                }
+                Err(TokenFailure::Other(error)) => return Err(error),
+            }
+        }
+    }
+
+    /// The grant is dead: forget it everywhere and require a new login.
+    async fn discard_session(&self, cache: &mut Option<CachedToken>) -> AuthError {
+        tracing::warn!("refresh token rejected (invalid_grant); clearing stored credentials");
+        *cache = None;
+        self.needs_reauth.store(true, Ordering::SeqCst);
+        if let Err(error) = self.store_delete().await {
+            tracing::warn!(%error, "failed to delete the rejected refresh token");
+        }
+        if let Err(error) = meta::remove(&self.config.meta_path).await {
+            tracing::warn!(%error, "failed to delete auth metadata");
+        }
+        AuthError::NeedsReauth
+    }
+
+    /// Takes the advisory file lock shared by every process using this
+    /// session. Returns `None` (and proceeds unlocked) if the lock cannot be
+    /// opened or is still held after the longest a refresh can take: a stuck
+    /// peer must not block logins forever, and the re-read after
+    /// `invalid_grant` covers the unlocked case.
+    async fn lock_across_processes(&self) -> Option<std::fs::File> {
+        let path = self.config.lock_path.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+        })
+        .await;
+        let file = match opened {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "cannot open the auth lock file; refreshing unlocked");
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "auth lock task failed; refreshing unlocked");
+                return None;
+            }
+        };
+        let give_up = tokio::time::Instant::now() + self.config.http_timeout + LOCK_GRACE;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if tokio::time::Instant::now() >= give_up {
+                        tracing::warn!(
+                            "auth lock still held by another process; refreshing unlocked"
+                        );
+                        return None;
+                    }
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    tracing::warn!(%error, "cannot lock the auth lock file; refreshing unlocked");
+                    return None;
+                }
+            }
         }
     }
 

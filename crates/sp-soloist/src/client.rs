@@ -1,6 +1,8 @@
 //! WebSocket connection to Soloist with independent reader and writer tasks.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -70,12 +72,13 @@ impl Session {
         ws: WsStream,
         events: mpsc::Sender<PlayerEvent>,
         raw_frames: Option<mpsc::Sender<String>>,
+        volume: Arc<AtomicU8>,
     ) -> Self {
         let (sink, stream) = ws.split();
         let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
         Self {
             outbound: Some(outbound),
-            reader: tokio::spawn(read_loop(stream, events, raw_frames)),
+            reader: tokio::spawn(read_loop(stream, events, raw_frames, volume)),
             writer: tokio::spawn(write_loop(sink, outbound_rx)),
         }
     }
@@ -132,6 +135,7 @@ async fn read_loop(
     mut stream: SplitStream<WsStream>,
     events: mpsc::Sender<PlayerEvent>,
     raw_frames: Option<mpsc::Sender<String>>,
+    volume: Arc<AtomicU8>,
 ) -> ReadEnd {
     let mut raw_frames = raw_frames;
     while let Some(message) = stream.next().await {
@@ -158,6 +162,14 @@ async fn read_loop(
         match decode_frame(text) {
             Ok(decoded) => {
                 for event in decoded {
+                    let seen = match &event {
+                        PlayerEvent::VolumeChanged { volume } => Some(*volume),
+                        PlayerEvent::PlaybackSnapshot(playback) => playback.volume,
+                        _ => None,
+                    };
+                    if let Some(seen) = seen.filter(|v| *v <= 100) {
+                        volume.store(seen, Ordering::Relaxed);
+                    }
                     if events.send(event).await.is_err() {
                         return ReadEnd::ReceiverGone;
                     }

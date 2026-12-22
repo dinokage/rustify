@@ -22,6 +22,21 @@ pub struct SoloistConfig {
     /// Spawn the daemon when no running one is discovered. When `false` the
     /// supervisor only ever attaches and keeps retrying until one appears.
     pub spawn_if_missing: bool,
+    /// Leave a daemon we spawned running when this backend shuts down, so
+    /// other frontends attached to it keep playing. The daemon is started in
+    /// its own process group and is stopped explicitly with
+    /// [`stop_daemon`](crate::stop_daemon). When `false` the daemon is a
+    /// plain child that is killed on shutdown.
+    pub keep_daemon_running: bool,
+    /// File a spawned daemon's stdout and stderr are appended to. `None`
+    /// discards the output.
+    pub log_file: Option<PathBuf>,
+    /// File remembering the last volume seen, passed back to a daemon we
+    /// spawn as `--initial-volume` (Soloist itself starts at 40 every time).
+    pub volume_file: Option<PathBuf>,
+    /// Run `soloist --version` once at start-up and report when the build
+    /// expires as [`PlayerEvent::BuildExpiry`](sp_core::PlayerEvent).
+    pub report_build_expiry: bool,
     /// Extra arguments appended to the spawn command line.
     pub extra_args: Vec<String>,
     /// Debug tap receiving every inbound text frame verbatim (for
@@ -56,6 +71,10 @@ impl Default for SoloistConfig {
             binary: None,
             data_dir: None,
             spawn_if_missing: true,
+            keep_daemon_running: true,
+            log_file: None,
+            volume_file: None,
+            report_build_expiry: true,
             extra_args: Vec::new(),
             raw_frames: None,
             port_wait_timeout: Duration::from_secs(3),
@@ -109,6 +128,8 @@ mod tests {
         let config = SoloistConfig::default();
         assert_eq!(config.device_name, "spotify-rust");
         assert!(config.spawn_if_missing);
+        assert!(config.keep_daemon_running);
+        assert_eq!(config.log_file, None);
         assert_eq!(config.binary, None);
         assert_eq!(config.data_dir, None);
         assert_eq!(config.port_wait_timeout, Duration::from_secs(3));
