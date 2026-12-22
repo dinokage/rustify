@@ -1,6 +1,6 @@
 # Product Requirements Document — `spotify-rust`
 
-- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; the Web API path has **not** yet been exercised against Spotify (see §6).
+- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; login and token refresh work against Spotify, but no Web API call has succeeded yet: a newly created app received `503 Turnstile Unavailable` from Spotify's gateway on every request on 2026-12-23, cause unknown (see §6).
 - **Scope:** Personal, non-commercial Spotify client on the Web API **Personal tier** (the app owner plus up to five other users added in User Management).
 - **Targets:** macOS 13+ (Apple Silicon), Linux (`x86_64`, `aarch64`; PipeWire recommended), Windows (`x86_64`). These are exactly the platforms Soloist ships for; Intel Macs are not supported by Soloist. Development and all live testing so far happened on macOS/arm64 only.
 - **Last aligned with Spotify's published docs:** 2026-12-23 (sources in `ARCHITECTURE.md` §7).
@@ -104,7 +104,7 @@ All of the following exist as typed client methods with offline tests; **none ha
 
 - [x] Workspace builds; `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
 - [x] `sp-cli status`, `watch` and `queue` show correct live state from a running Soloist.
-- [ ] Every playback command (`play`, `pause`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`) exercised once against a live daemon (so far only covered against an in-process mock).
-- [ ] `sp-cli login` completes against Spotify and the token survives a restart via the real keyring.
+- [x] Every playback command (`play`, `pause`, `next`, `prev`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`) exercised once against a live daemon (2026-12-23; `deactivate` still mock-only).
+- [x] `sp-cli login` completes against Spotify and the token survives a restart via the real keyring (2026-12-23, on an OS-assigned callback port with only `http://127.0.0.1:8000/callback` registered).
 - [ ] `sp-cli search` and `sp-cli raw` succeed, and the synthetic files in `fixtures/web-api/` are replaced with sanitized real captures.
 - [ ] Soloist is spawned (not just attached to) by `sp-cli watch` at least once on each target OS.

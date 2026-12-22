@@ -202,7 +202,7 @@ Facts worth remembering:
 - **Requires login:** everything except `get_auth_state` (and `set_volume` in volume-passthrough mode) is rejected with `command requires authentication` until Soloist has a Connect session.
 - **Defensive parsing.** Every DTO field is optional and leniently typed; a frame that fails to parse is logged (truncated) and skipped. A frame that is recognised but unusable produces `StateInvalidated`, which makes the core fetch a fresh snapshot.
 
-Verified against the live daemon: connect handshake, `get_queue`, `get_state`, `error` shapes, and every outbound frame (by capturing what `soloist ctl` sends). Taken from the documentation only, never observed: `idle`, `context_changed`, `options_changed`, `device_changed`, `content_ratings` values.
+Verified against the live daemon: connect handshake, `get_queue`, `get_state`, `error` shapes, every outbound frame (by capturing what `soloist ctl` sends), and — through `sp-cli` on 2026-12-23 — the effect of `play` (resume, track URI, playlist URI), `pause`, `skip_next`, `skip_prev`, absolute and relative `seek`, `set_volume`, `set_shuffle`, all three repeat modes, `add_to_queue` and `activate`. `deactivate` has not been sent to a real daemon. Taken from the documentation only, never observed: `idle`, `context_changed`, `options_changed`, `device_changed`, `content_ratings` values.
 
 ### 3.3 `sp-auth` — PKCE and token lifecycle
 
