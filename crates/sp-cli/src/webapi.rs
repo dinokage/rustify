@@ -185,6 +185,141 @@ pub async fn raw(config: &Config, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Calls every read-only typed endpoint once and reports which responses
+/// decode. Changes nothing on the account; costs about 15 requests.
+pub async fn check(config: &Config) -> Result<()> {
+    let api = api_client(config)?;
+    let mut failures = 0usize;
+    let mut report = |name: &str, outcome: Result<String, ApiError>| match outcome {
+        Ok(detail) => println!("  ok    {name:<22} {detail}"),
+        Err(error) => {
+            failures += 1;
+            println!("  FAIL  {name:<22} {error}");
+        }
+    };
+
+    report(
+        "me",
+        api.me()
+            .await
+            .map(|u| format!("account_id {}", presence(u.account_id.is_some()))),
+    );
+
+    let kinds = [
+        EntityKind::Track,
+        EntityKind::Album,
+        EntityKind::Artist,
+        EntityKind::Playlist,
+    ];
+    let found = api.search("love", &kinds, 2, 0).await;
+    let (mut track, mut album, mut artist) = (None, None, None);
+    if let Ok(results) = &found {
+        track = first_uri(results.tracks.as_ref(), |t| t.uri.clone());
+        album = first_uri(results.albums.as_ref(), |a| a.uri.clone());
+        artist = first_uri(results.artists.as_ref(), |a| a.uri.clone());
+    }
+    report(
+        "search",
+        found.map(|r| {
+            format!(
+                "{} tracks, best_match {}",
+                r.tracks.map_or(0, |p| p.items.len()),
+                presence(r.best_match.is_some())
+            )
+        }),
+    );
+
+    if let Some(uri) = &track {
+        report("track", api.track(uri).await.map(|t| t.name));
+        match uri.parse::<sp_core::SpotifyUri>() {
+            Ok(parsed) => report(
+                "library_contains",
+                api.library_contains(&[parsed])
+                    .await
+                    .map(|saved| format!("{saved:?}")),
+            ),
+            Err(error) => println!("  skip  library_contains       {error}"),
+        }
+    }
+    if let Some(uri) = &album {
+        report("album", api.album(uri).await.map(|a| a.name));
+    }
+    if let Some(uri) = &artist {
+        report("artist", api.artist(uri).await.map(|a| a.name));
+        report(
+            "artist_albums",
+            api.artist_albums(uri, &[], 2, 0)
+                .await
+                .map(|p| format!("{} items", p.items.len())),
+        );
+    }
+
+    let playlists = api.my_playlists(2, 0).await;
+    let playlist = playlists
+        .as_ref()
+        .ok()
+        .and_then(|p| p.items.iter().find_map(|pl| pl.id.clone()));
+    report(
+        "my_playlists",
+        playlists.map(|p| format!("{} of {}", p.items.len(), p.total.unwrap_or(0))),
+    );
+    if let Some(id) = &playlist {
+        report("playlist", api.playlist(id).await.map(|p| p.name));
+        report(
+            "playlist_items",
+            api.playlist_items(id, 2, 0)
+                .await
+                .map(|p| format!("{} of {}", p.items.len(), p.total.unwrap_or(0))),
+        );
+    }
+
+    report(
+        "recently_played",
+        api.recently_played(2)
+            .await
+            .map(|p| format!("{} items", p.items.len())),
+    );
+    report(
+        "top_tracks",
+        api.top_tracks(sp_api::TimeRange::ShortTerm, 2, 0)
+            .await
+            .map(|p| format!("{} items", p.items.len())),
+    );
+    report(
+        "top_artists",
+        api.top_artists(sp_api::TimeRange::ShortTerm, 2, 0)
+            .await
+            .map(|p| format!("{} items", p.items.len())),
+    );
+    report(
+        "followed_artists",
+        api.followed_artists(2, None)
+            .await
+            .map(|p| format!("{} items", p.items.len())),
+    );
+    report(
+        "devices",
+        api.devices().await.map(|d| format!("{} devices", d.len())),
+    );
+
+    if failures > 0 {
+        bail!("{failures} endpoint(s) failed");
+    }
+    println!("all read endpoints decoded");
+    Ok(())
+}
+
+fn presence(present: bool) -> &'static str {
+    if present { "present" } else { "absent" }
+}
+
+fn first_uri<T>(
+    page: Option<&sp_api::Page<T>>,
+    uri: impl Fn(&T) -> Option<String>,
+) -> Option<String> {
+    page?.items.iter().find_map(uri)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

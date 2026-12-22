@@ -117,6 +117,8 @@ enum Command {
     Raw {
         path: String,
     },
+    /// Call every read-only Web API endpoint once and report which decode.
+    Check,
     /// Start or stop the Soloist daemon. A daemon started here keeps running
     /// after this command (and any frontend) exits.
     Daemon {
@@ -200,6 +202,7 @@ async fn run(cli: Cli) -> Result<()> {
             limit,
         } => webapi::search(&config, &query.join(" "), &types, limit).await,
         Command::Raw { path } => webapi::raw(&config, &path).await,
+        Command::Check => webapi::check(&config).await,
         Command::Daemon { action } => daemon(&config, action).await,
         playback => {
             let command = playback_intent(playback)?;
