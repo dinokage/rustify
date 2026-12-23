@@ -71,6 +71,7 @@ struct Pending {
     playlists: Option<u64>,
     collection: Option<u64>,
     collection_page: Option<u64>,
+    devices: Option<u64>,
 }
 
 async fn next_response(responses: &mut Option<mpsc::Receiver<ApiResponse>>) -> Option<ApiResponse> {
@@ -193,6 +194,13 @@ impl CoreActor {
             AppCommand::LoadPlaylists => return self.load_playlists(),
             AppCommand::OpenCollection { uri } => return self.open_collection(&uri),
             AppCommand::LoadMoreCollection => return self.load_more_collection(),
+            AppCommand::LoadDevices => return self.devices(ApiRequestKind::Devices),
+            AppCommand::TransferPlayback { device_id } => {
+                return self.devices(ApiRequestKind::Transfer {
+                    device_id,
+                    play: self.state.playback.status.is_active(),
+                });
+            }
             other => other,
         };
         match self.resolve(command) {
@@ -291,7 +299,9 @@ impl CoreActor {
             | AppCommand::Search { .. }
             | AppCommand::LoadPlaylists
             | AppCommand::OpenCollection { .. }
-            | AppCommand::LoadMoreCollection => return Ok(None),
+            | AppCommand::LoadMoreCollection
+            | AppCommand::LoadDevices
+            | AppCommand::TransferPlayback { .. } => return Ok(None),
         }))
     }
 }
@@ -346,6 +356,22 @@ impl CoreActor {
             Err(message) => {
                 self.pending.playlists = None;
                 self.state.library.playlists = Load::Failed(message);
+            }
+        }
+    }
+
+    /// Both device requests are answered with the device list.
+    fn devices(&mut self, kind: ApiRequestKind) {
+        match self.request(kind) {
+            Ok(id) => {
+                self.pending.devices = Some(id);
+                if self.state.library.devices.ready().is_none() {
+                    self.state.library.devices = Load::Loading;
+                }
+            }
+            Err(message) => {
+                self.pending.devices = None;
+                self.state.library.devices = Load::Failed(message);
             }
         }
     }
@@ -430,6 +456,18 @@ impl CoreActor {
                 Ok(_) => Load::Failed(MISMATCH.to_string()),
                 Err(failure) => Load::Failed(failure.message),
             };
+        } else if self.pending.devices == Some(id) {
+            self.pending.devices = None;
+            match result {
+                Ok(ApiData::Devices(devices)) => library.devices = Load::Ready(devices),
+                Ok(_) => library.devices = Load::Failed(MISMATCH.to_string()),
+                // Keep a list we already have; a failed transfer is an error
+                // to show, not a reason to forget the devices.
+                Err(failure) if library.devices.ready().is_some() => {
+                    self.state.last_error = Some(failure.message);
+                }
+                Err(failure) => library.devices = Load::Failed(failure.message),
+            }
         } else if self.pending.collection == Some(id) {
             self.pending.collection = None;
             library.collection = match result {
@@ -997,6 +1035,58 @@ mod tests {
         h.handle.send(AppCommand::ClearError).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_transfer_keeps_the_play_state_and_refreshes_the_devices() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        h.seed_playing().await;
+        h.handle
+            .send(AppCommand::TransferPlayback {
+                device_id: "dev1".into(),
+            })
+            .await;
+        let request = next_request(&mut requests).await;
+        assert_eq!(
+            request.kind,
+            ApiRequestKind::Transfer {
+                device_id: "dev1".into(),
+                play: true
+            }
+        );
+        let device = crate::ConnectDevice {
+            id: Some("dev1".into()),
+            name: "Desk".into(),
+            is_active: true,
+            ..Default::default()
+        };
+        responses
+            .send(ApiResponse {
+                id: request.id,
+                result: Ok(ApiData::Devices(vec![device.clone()])),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.library.devices.ready().is_some()).await;
+        assert_eq!(state.library.devices.ready().unwrap(), &vec![device]);
+
+        // A later failure keeps the list and is shown as an error.
+        h.handle.send(AppCommand::LoadDevices).await;
+        let request = next_request(&mut requests).await;
+        assert_eq!(request.kind, ApiRequestKind::Devices);
+        responses
+            .send(ApiResponse {
+                id: request.id,
+                result: Err(crate::ApiFailure {
+                    message: "offline".into(),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.last_error.is_some()).await;
+        assert_eq!(state.last_error.as_deref(), Some("offline"));
+        assert!(state.library.devices.ready().is_some());
     }
 
     #[tokio::test]

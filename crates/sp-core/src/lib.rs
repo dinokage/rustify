@@ -25,8 +25,8 @@ pub use config::{APP_NAME, Config, now_unix_ms};
 pub use error::CoreError;
 pub use event::PlayerEvent;
 pub use library::{
-    ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, Library, Load,
-    MediaItem, SearchResults,
+    ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, ConnectDevice,
+    Library, Load, MediaItem, SearchResults,
 };
 pub use model::{
     AudioQuality, AudioQualityTier, AvailableActions, CoverImage, CoverSize, EntityKind, EntityRef,

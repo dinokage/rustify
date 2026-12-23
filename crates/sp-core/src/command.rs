@@ -63,6 +63,12 @@ pub enum AppCommand {
     },
     /// Fetch the next page of the open collection, if there is one.
     LoadMoreCollection,
+    /// Fetch the account's Connect devices.
+    LoadDevices,
+    /// Move playback to the device with this id, keeping the play state.
+    TransferPlayback {
+        device_id: String,
+    },
     /// Dismiss `AppState::last_error`.
     ClearError,
     /// Stop the core actor.

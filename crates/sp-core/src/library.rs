@@ -18,7 +18,21 @@ pub struct MediaItem {
     pub name: String,
     /// Secondary line: artists for a track or album, owner for a playlist.
     pub detail: String,
+    /// Album of a track, when known.
+    pub album: Option<String>,
     pub duration_ms: Option<u64>,
+}
+
+/// A Spotify Connect device playback can be moved to.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ConnectDevice {
+    /// `None` for a restricted device, which cannot be targeted.
+    pub id: Option<String>,
+    pub name: String,
+    /// Computer, Speaker, Smartphone, …
+    pub kind: String,
+    pub is_active: bool,
+    pub volume: Option<u8>,
 }
 
 /// State of something that is fetched on demand.
@@ -88,6 +102,8 @@ pub struct Library {
     pub playlists: Load<Vec<MediaItem>>,
     /// The playlist, album or artist that is open.
     pub collection: Load<Collection>,
+    /// The account's Connect devices.
+    pub devices: Load<Vec<ConnectDevice>>,
     /// While the Web API quota is exhausted: when it may be used again (Unix
     /// ms). Playback is unaffected.
     pub quota_until_ms: Option<u64>,
@@ -113,6 +129,12 @@ pub enum ApiRequestKind {
         uri: String,
         offset: u32,
     },
+    Devices,
+    /// Move playback to a device; answered with the refreshed device list.
+    Transfer {
+        device_id: String,
+        play: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +149,7 @@ pub enum ApiData {
     Playlists(Vec<MediaItem>),
     /// For a page past the first only `items` and `next_offset` are used.
     Collection(Collection),
+    Devices(Vec<ConnectDevice>),
 }
 
 /// Why a request failed, already worded for the user.

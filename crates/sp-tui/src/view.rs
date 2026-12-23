@@ -1,26 +1,40 @@
-//! Drawing. Reads [`AppState`] and [`Ui`]; decides nothing.
+//! Drawing. Reads [`AppState`] and [`Ui`], decides nothing, and records where
+//! the clickable things ended up so that the mouse can find them.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Clear, LineGauge, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use sp_core::{
     AppState, AuthState, Collection, EntityKind, Load, MediaItem, PlaybackStatus, RepeatMode,
-    SearchResults, SoloistStatus,
+    SoloistStatus,
 };
 
-use crate::ui::{MainView, Mode, Pane, Ui};
+use crate::ui::{Focus, Hit, Mode, Region, Tab, Ui};
 
-const ACCENT: Color = Color::Green;
-const DIM: Color = Color::DarkGray;
+const BG: Color = Color::Rgb(11, 12, 14);
+const FG: Color = Color::Rgb(231, 233, 237);
+const SOFT: Color = Color::Rgb(160, 166, 178);
+const DIM: Color = Color::Rgb(111, 119, 133);
+const RULE: Color = Color::Rgb(40, 45, 55);
+const ACCENT: Color = Color::Rgb(138, 180, 255);
+const SELECTED: Color = Color::Rgb(27, 33, 47);
+const SELECTED_UNFOCUSED: Color = Color::Rgb(19, 22, 29);
+const WARN: Color = Color::Rgb(240, 200, 110);
+const ERROR: Color = Color::Rgb(255, 120, 120);
+
+const SIDEBAR_WIDTH: u16 = 28;
+/// Below this width only the focused list is shown.
+const TWO_PANE_MIN_WIDTH: u16 = 80;
+const VOLUME_CELLS: u16 = 10;
 /// Days left at which the Soloist build expiry is shown.
 const EXPIRY_WARNING_DAYS: u32 = 14;
 
 const HELP: &[(&str, &str)] = &[
-    ("Tab / 1 2 3", "switch pane"),
-    ("j k / arrows", "move"),
-    ("g G PgUp PgDn", "jump"),
+    ("1 2 3 4", "Library, Search, Queue, Devices"),
+    ("Tab", "switch between the playlists and the main list"),
+    ("j k / arrows", "move      g G PgUp PgDn  jump"),
     ("Enter", "open a playlist, album or artist; play a track"),
     (
         "p",
@@ -28,20 +42,16 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("P", "play the open playlist or album from the start"),
     ("a", "add the selected track to the queue"),
-    ("/", "search"),
-    (
-        "Backspace",
-        "switch between search results and the open list",
-    ),
-    ("Space", "play / pause"),
-    ("n b", "next / previous"),
-    ("Left Right", "seek 5 s"),
-    ("+ -", "volume"),
-    ("s r", "shuffle / repeat"),
-    ("d", "make this the active device"),
-    ("R", "reload playlists"),
-    ("Esc", "dismiss an error"),
+    ("/", "search      Backspace  previous tab"),
+    ("Space", "play / pause      n b  next / previous"),
+    ("Left Right", "seek 5 s      + -  volume"),
+    ("s r", "shuffle / repeat      z  compact rows"),
+    ("R", "reload      Esc  dismiss an error"),
     ("q", "quit (playback continues)"),
+    ("", ""),
+    ("Mouse", "click selects, double-click opens or plays,"),
+    ("", "right-click queues, the wheel scrolls;"),
+    ("", "the bars, buttons and tabs are all clickable"),
 ];
 
 /// `m:ss` (or `h:mm:ss`) from milliseconds.
@@ -60,205 +70,473 @@ fn clock(ms: u64) -> String {
 /// form are, and a disagreement leaves stale characters on screen.
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !matches!(c, '️' | '︎' | '‍') && !c.is_control())
+        .filter(|c| !matches!(c, '\u{FE0F}' | '\u{FE0E}' | '\u{200D}') && !c.is_control())
         .collect()
 }
 
-fn pane_block(title: String, focused: bool) -> Block<'static> {
-    let style = if focused {
-        Style::new().fg(ACCENT)
-    } else {
-        Style::new().fg(DIM)
-    };
-    Block::bordered().title(clean(&title)).border_style(style)
+fn width_of(text: &str) -> u16 {
+    u16::try_from(Line::from(text).width()).unwrap_or(u16::MAX)
 }
 
-fn highlight(focused: bool) -> Style {
-    if focused {
-        Style::new().bg(ACCENT).fg(Color::Black)
-    } else {
-        Style::new().add_modifier(Modifier::BOLD)
+fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+fn bold(color: Color) -> Style {
+    Style::new().fg(color).add_modifier(Modifier::BOLD)
+}
+
+/// One line built left to right, remembering which stretches are clickable.
+#[derive(Default)]
+struct Strip {
+    spans: Vec<Span<'static>>,
+    hits: Vec<(u16, u16, Hit)>,
+    width: u16,
+}
+
+impl Strip {
+    fn text(&mut self, text: impl Into<String>, style: Style) -> &mut Self {
+        let text = text.into();
+        self.width = self.width.saturating_add(width_of(&text));
+        self.spans.push(Span::styled(text, style));
+        self
+    }
+
+    fn button(&mut self, text: impl Into<String>, style: Style, hit: Hit) -> &mut Self {
+        let text = text.into();
+        let width = width_of(&text);
+        self.hits.push((self.width, width, hit));
+        self.text(text, style)
+    }
+
+    /// Draws the strip into `area` (one row), clipped to it.
+    fn render(self, frame: &mut Frame, area: Rect, regions: &mut Vec<Region>) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        for (start, width, hit) in self.hits {
+            if start >= area.width {
+                continue;
+            }
+            regions.push(Region {
+                rect: Rect::new(area.x + start, area.y, width.min(area.width - start), 1),
+                hit,
+            });
+        }
+        frame.render_widget(Paragraph::new(Line::from(self.spans)), area);
+    }
+
+    /// Draws the strip against the right edge of `area` and returns what is
+    /// left of the row to its left.
+    fn render_right(self, frame: &mut Frame, area: Rect, regions: &mut Vec<Region>) -> Rect {
+        let width = self.width.min(area.width);
+        let right = Rect::new(area.right() - width, area.y, width, area.height.min(1));
+        self.render(frame, right, regions);
+        Rect::new(area.x, area.y, area.width - width, area.height)
     }
 }
 
-/// A message filling a pane in place of its list.
-fn message(frame: &mut Frame, area: Rect, block: Block<'static>, text: &str, style: Style) {
+/// One entry of a list: a heading, or a row with up to four columns.
+struct Entry {
+    /// Position in the underlying list; `None` for a heading.
+    index: Option<usize>,
+    marker: String,
+    title: String,
+    sub: String,
+    album: String,
+    time: String,
+    /// Drawn in the accent colour (the playing track, the open playlist).
+    lit: bool,
+}
+
+impl Entry {
+    fn heading(title: &str) -> Self {
+        Self {
+            index: None,
+            marker: String::new(),
+            title: title.to_string(),
+            sub: String::new(),
+            album: String::new(),
+            time: String::new(),
+            lit: false,
+        }
+    }
+
+    fn media(index: usize, item: &MediaItem, numbered: bool, state: &AppState) -> Self {
+        let playing = state
+            .playback
+            .track
+            .as_ref()
+            .is_some_and(|t| t.uri == item.uri);
+        Self {
+            index: Some(index),
+            marker: if playing {
+                "▶".into()
+            } else if numbered {
+                (index + 1).to_string()
+            } else {
+                String::new()
+            },
+            title: clean(&item.name),
+            sub: clean(&item.detail),
+            album: item.album.as_deref().map(clean).unwrap_or_default(),
+            time: item.duration_ms.map(clock).unwrap_or_default(),
+            lit: playing,
+        }
+    }
+}
+
+struct ListLook {
+    /// Title over subtitle, instead of side by side.
+    two_line: bool,
+    focused: bool,
+    /// Show the "add to queue" mark on the selected row.
+    add: bool,
+    hit: fn(usize) -> Hit,
+    /// Colour of an ordinary title.
+    title: Color,
+}
+
+fn entry_height(entry: &Entry, two_line: bool) -> u16 {
+    if two_line && entry.index.is_some() && !entry.sub.is_empty() {
+        2
+    } else {
+        1
+    }
+}
+
+/// Moves `offset` just far enough that the selected entry is fully visible.
+fn scroll_to(entries: &[Entry], selected: usize, offset: &mut usize, height: u16, two_line: bool) {
+    let Some(position) = entries.iter().position(|e| e.index == Some(selected)) else {
+        *offset = (*offset).min(entries.len().saturating_sub(1));
+        return;
+    };
+    if position < *offset {
+        // Keep a heading directly above the selection on screen with it.
+        let heading_above = position > 0 && entries[position - 1].index.is_none();
+        *offset = if heading_above {
+            position - 1
+        } else {
+            position
+        };
+    }
+    loop {
+        let bottom: u16 = entries[*offset..=position]
+            .iter()
+            .map(|e| entry_height(e, two_line))
+            .sum();
+        if bottom <= height || *offset >= position {
+            break;
+        }
+        *offset += 1;
+    }
+}
+
+fn cell(frame: &mut Frame, x: u16, y: u16, width: u16, text: &str, style: Style, right: bool) {
+    if width == 0 {
+        return;
+    }
+    let mut line = Line::styled(text.to_string(), style);
+    if right {
+        line = line.right_aligned();
+    }
+    frame.render_widget(Paragraph::new(line), Rect::new(x, y, width, 1));
+}
+
+fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    entries: &[Entry],
+    selected: usize,
+    offset: &mut usize,
+    look: &ListLook,
+    regions: &mut Vec<Region>,
+) {
+    if area.width < 8 || area.height == 0 || entries.is_empty() {
+        return;
+    }
+    scroll_to(entries, selected, offset, area.height, look.two_line);
+    let has = |pick: fn(&Entry) -> &String| entries.iter().any(|e| !pick(e).is_empty());
+    let (has_sub, has_album, has_time) = (has(|e| &e.sub), has(|e| &e.album), has(|e| &e.time));
+    // Room for the widest marker (a track number, a glyph) and a gap.
+    let marker_width = entries
+        .iter()
+        .map(|e| width_of(&e.marker))
+        .max()
+        .unwrap_or(0)
+        .clamp(1, 4)
+        + 2;
+    let time_width: u16 = if has_time { 8 } else { 0 };
+    let add_width: u16 = if look.add { 4 } else { 1 };
+    let flexible = area
+        .width
+        .saturating_sub(marker_width + time_width + add_width);
+    let album_width = if has_album && area.width >= 72 {
+        flexible / 3
+    } else {
+        0
+    };
+    let sub_width = if has_sub && !look.two_line {
+        (flexible - album_width) * 2 / 5
+    } else {
+        0
+    };
+    let title_width = flexible - album_width - sub_width;
+
+    let mut y = area.y;
+    for entry in &entries[*offset..] {
+        if y >= area.bottom() {
+            break;
+        }
+        let height = entry_height(entry, look.two_line).min(area.bottom() - y);
+        let row = Rect::new(area.x, y, area.width, height);
+        let Some(index) = entry.index else {
+            cell(
+                frame,
+                area.x + 2,
+                y,
+                area.width - 2,
+                &entry.title,
+                fg(DIM),
+                false,
+            );
+            y += height;
+            continue;
+        };
+        let is_selected = index == selected;
+        if is_selected {
+            let shade = if look.focused {
+                SELECTED
+            } else {
+                SELECTED_UNFOCUSED
+            };
+            frame.render_widget(Block::new().style(Style::new().bg(shade)), row);
+        }
+        let title_style = if entry.lit {
+            bold(ACCENT)
+        } else if look.two_line || is_selected {
+            bold(look.title)
+        } else {
+            fg(look.title)
+        };
+        let mut x = area.x;
+        let marker_style = if entry.lit { fg(ACCENT) } else { fg(DIM) };
+        cell(
+            frame,
+            x,
+            y,
+            marker_width - 1,
+            &entry.marker,
+            marker_style,
+            true,
+        );
+        x += marker_width;
+        cell(
+            frame,
+            x,
+            y,
+            title_width.saturating_sub(1),
+            &entry.title,
+            title_style,
+            false,
+        );
+        if look.two_line && height == 2 {
+            cell(
+                frame,
+                x,
+                y + 1,
+                title_width.saturating_sub(1),
+                &entry.sub,
+                fg(DIM),
+                false,
+            );
+        }
+        x += title_width;
+        cell(
+            frame,
+            x,
+            y,
+            sub_width.saturating_sub(1),
+            &entry.sub,
+            fg(DIM),
+            false,
+        );
+        x += sub_width;
+        cell(
+            frame,
+            x,
+            y,
+            album_width.saturating_sub(1),
+            &entry.album,
+            fg(DIM),
+            false,
+        );
+        x += album_width;
+        cell(
+            frame,
+            x,
+            y,
+            time_width.saturating_sub(1),
+            &entry.time,
+            fg(DIM),
+            true,
+        );
+        x += time_width;
+        regions.push(Region {
+            rect: row,
+            hit: (look.hit)(index),
+        });
+        if look.add && is_selected {
+            cell(frame, x, y, add_width, " +", bold(ACCENT), false);
+            regions.push(Region {
+                rect: Rect::new(x, y, add_width, 1),
+                hit: Hit::AddRow(index),
+            });
+        }
+        y += height;
+    }
+}
+
+/// A message in place of a list.
+fn note(frame: &mut Frame, area: Rect, text: &str, color: Color) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    let inner = Rect::new(area.x + 2, area.y, area.width - 3, area.height);
     frame.render_widget(
         Paragraph::new(text.to_string())
-            .style(style)
-            .wrap(Wrap { trim: true })
-            .block(block),
+            .style(fg(color))
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
+}
+
+/// Draws the reason a list is missing. Returns `true` when there is one.
+fn load_note<T>(frame: &mut Frame, area: Rect, load: &Load<T>, idle: &str) -> bool {
+    match load {
+        Load::Ready(_) => return false,
+        Load::Idle => note(frame, area, idle, DIM),
+        Load::Loading => note(frame, area, "Loading…", DIM),
+        Load::Failed(reason) => note(frame, area, reason, ERROR),
+    }
+    true
+}
+
+fn rule(frame: &mut Frame, area: Rect) {
+    frame.render_widget(
+        Paragraph::new("─".repeat(usize::from(area.width))).style(fg(RULE)),
         area,
     );
 }
 
-/// Renders the pane's list, or the reason there is none. Returns whether the
-/// list itself was drawn.
-fn load_message<T>(
-    frame: &mut Frame,
-    area: Rect,
-    block: &Block<'static>,
-    load: &Load<T>,
-    idle: &str,
-) -> bool {
-    let (text, style) = match load {
-        Load::Ready(_) => return false,
-        Load::Idle => (idle.to_string(), Style::new().fg(DIM)),
-        Load::Loading => ("Loading…".to_string(), Style::new().fg(DIM)),
-        Load::Failed(reason) => (reason.clone(), Style::new().fg(Color::Red)),
+fn draw_tabs(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
+    let mut right = Strip::default();
+    let (label, color) = match (&state.soloist, &state.device) {
+        (SoloistStatus::Connected, Some(device)) if !device.logged_in => (
+            format!("○ {} · pair soloist once", clean(&device.device_name)),
+            WARN,
+        ),
+        (SoloistStatus::Connected, Some(device)) if device.is_active => {
+            (format!("◉ {}", clean(&device.device_name)), ACCENT)
+        }
+        (SoloistStatus::Connected, Some(device)) => {
+            (format!("○ {}", clean(&device.device_name)), DIM)
+        }
+        (SoloistStatus::Connecting, _) => ("connecting…".to_string(), DIM),
+        (SoloistStatus::Reconnecting { attempt }, _) => {
+            (format!("reconnecting ({attempt})…"), WARN)
+        }
+        (SoloistStatus::BinaryNotFound, _) => ("soloist not found".to_string(), ERROR),
+        (SoloistStatus::BinaryExpired, _) => ("soloist build expired".to_string(), ERROR),
+        (SoloistStatus::Failed { .. }, _) => ("soloist failed".to_string(), ERROR),
+        _ => ("soloist not connected".to_string(), WARN),
     };
-    message(frame, area, block.clone(), &text, style);
-    true
+    right.button(label, fg(color), Hit::Tab(Tab::Devices));
+    if let Some(quality) = &state.playback.audio_quality {
+        right.text(format!("   {}", quality.badge().to_uppercase()), fg(DIM));
+    }
+    right.text("  ", fg(DIM));
+    let rows = if ui.compact { " ≡ " } else { " = " };
+    right.button(rows, fg(DIM), Hit::Compact);
+    right.button(" ? ", fg(DIM), Hit::Help);
+    right.text(" ", fg(DIM));
+    let left_area = right.render_right(frame, area, &mut ui.regions);
+
+    let mut left = Strip::default();
+    left.text("  ", fg(DIM));
+    for tab in Tab::ALL {
+        let style = if tab == ui.tab {
+            Style::new().fg(BG).bg(FG).add_modifier(Modifier::BOLD)
+        } else {
+            fg(DIM)
+        };
+        left.button(format!(" {} ", tab.label()), style, Hit::Tab(tab));
+        left.text(" ", fg(DIM));
+    }
+    left.render(frame, left_area, &mut ui.regions);
 }
 
-fn marker(item_uri: &str, state: &AppState) -> &'static str {
-    let playing = state
-        .playback
-        .track
-        .as_ref()
-        .is_some_and(|t| t.uri == item_uri);
-    if playing { "▶" } else { " " }
-}
-
-fn item_row<'a>(item: &'a MediaItem, state: &AppState) -> Row<'a> {
-    Row::new([
-        Cell::from(marker(&item.uri, state)).style(Style::new().fg(ACCENT)),
-        Cell::from(clean(&item.name)),
-        Cell::from(clean(&item.detail)).style(Style::new().fg(DIM)),
-        Cell::from(item.duration_ms.map(clock).unwrap_or_default()).style(Style::new().fg(DIM)),
-    ])
-}
-
-const ITEM_WIDTHS: [Constraint; 4] = [
-    Constraint::Length(1),
-    Constraint::Fill(3),
-    Constraint::Fill(2),
-    Constraint::Length(7),
-];
-
-fn table<'a>(
-    rows: Vec<Row<'a>>,
-    widths: &[Constraint],
-    block: Block<'static>,
-    focused: bool,
-) -> Table<'a> {
-    Table::new(rows, widths.iter().copied())
-        .block(block)
-        .column_spacing(1)
-        .row_highlight_style(highlight(focused))
-}
-
-/// Draws a list and remembers its scroll position for the next frame.
-fn render_table(
-    frame: &mut Frame,
-    area: Rect,
-    table: Table<'_>,
-    selected: Option<usize>,
-    offset: &mut usize,
-) {
-    let mut table_state = TableState::default()
-        .with_offset(*offset)
-        .with_selected(selected);
-    frame.render_stateful_widget(table, area, &mut table_state);
-    *offset = table_state.offset();
-}
-
-fn draw_playlists(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
-    let focused = ui.focus == Pane::Playlists;
-    let block = pane_block(" Playlists ".into(), focused);
+fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
+    if area.height < 3 || area.width < 8 {
+        return;
+    }
+    ui.regions.push(Region {
+        rect: area,
+        hit: Hit::SidebarArea,
+    });
+    cell(
+        frame,
+        area.x + 2,
+        area.y,
+        area.width - 2,
+        "PLAYLISTS",
+        fg(DIM),
+        false,
+    );
+    let list = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
     let playlists = &state.library.playlists;
-    if load_message(frame, area, &block, playlists, "No playlists loaded.") {
+    if load_note(frame, list, playlists, "No playlists loaded.") {
         return;
     }
     let Some(items) = playlists.ready() else {
         return;
     };
-    let rows = items
+    let open = state.library.collection.ready().map(|c| c.uri.as_str());
+    let entries: Vec<Entry> = items
         .iter()
-        .map(|p| Row::new([Cell::from(clean(&p.name))]))
-        .collect();
-    render_table(
-        frame,
-        area,
-        table(rows, &[Constraint::Fill(1)], block, focused),
-        (!items.is_empty()).then_some(ui.playlists_sel),
-        &mut ui.offsets.playlists,
-    );
-}
-
-fn heading(title: &'static str) -> Row<'static> {
-    Row::new([
-        Cell::from(""),
-        Cell::from(title).style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-    ])
-}
-
-fn draw_search(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState, focused: bool) {
-    let library = &state.library;
-    let title = if library.search_query.is_empty() {
-        " Search ".to_string()
-    } else {
-        format!(" Search: {} ", library.search_query)
-    };
-    let block = pane_block(title, focused);
-    if load_message(
-        frame,
-        area,
-        &block,
-        &library.search,
-        "Press / to search. Press ? for all keys.",
-    ) {
-        return;
-    }
-    let Some(results) = library.search.ready() else {
-        return;
-    };
-    if results.is_empty() {
-        message(frame, area, block, "Nothing found.", Style::new().fg(DIM));
-        return;
-    }
-    let (rows, selected_row) = search_rows(results, ui.search_sel, state);
-    render_table(
-        frame,
-        area,
-        table(rows, &ITEM_WIDTHS, block, focused),
-        selected_row,
-        &mut ui.offsets.search,
-    );
-}
-
-/// Table rows with section headings, and the row the `selected`-th item is on.
-fn search_rows<'a>(
-    results: &'a SearchResults,
-    selected: usize,
-    state: &AppState,
-) -> (Vec<Row<'a>>, Option<usize>) {
-    let sections: [(&'static str, &'a [MediaItem]); 4] = [
-        ("Tracks", &results.tracks),
-        ("Albums", &results.albums),
-        ("Artists", &results.artists),
-        ("Playlists", &results.playlists),
-    ];
-    let mut rows = Vec::new();
-    let mut selected_row = None;
-    let mut index = 0;
-    for (title, items) in sections {
-        if items.is_empty() {
-            continue;
-        }
-        rows.push(heading(title));
-        for item in items {
-            if index == selected {
-                selected_row = Some(rows.len());
+        .enumerate()
+        .map(|(index, playlist)| {
+            let is_open = open == Some(playlist.uri.as_str());
+            Entry {
+                index: Some(index),
+                marker: if is_open { "●".into() } else { " ".into() },
+                title: clean(&playlist.name),
+                sub: String::new(),
+                album: String::new(),
+                time: String::new(),
+                lit: false,
             }
-            rows.push(item_row(item, state));
-            index += 1;
-        }
-    }
-    (rows, selected_row)
+        })
+        .collect();
+    let look = ListLook {
+        two_line: false,
+        focused: ui.focus == Focus::Sidebar,
+        add: false,
+        hit: Hit::Sidebar,
+        title: SOFT,
+    };
+    draw_list(
+        frame,
+        list,
+        &entries,
+        ui.sidebar_sel,
+        &mut ui.offsets.sidebar,
+        &look,
+        &mut ui.regions,
+    );
 }
 
-fn collection_title(collection: &Collection) -> String {
+fn collection_meta(collection: &Collection) -> String {
     let unit = if collection.kind == EntityKind::Artist {
         "albums"
     } else {
@@ -271,235 +549,416 @@ fn collection_title(collection: &Collection) -> String {
         _ => format!("{} {unit}", collection.items.len()),
     };
     let more = if collection.loading_more {
-        ", loading…"
+        " · loading…"
     } else {
         ""
     };
     if collection.detail.is_empty() {
-        format!(" {} ({count}{more}) ", collection.name)
+        format!("{count}{more}")
     } else {
-        format!(
-            " {} — {} ({count}{more}) ",
-            collection.name, collection.detail
-        )
+        format!("{count} · {}{more}", clean(&collection.detail))
     }
 }
 
-fn draw_collection(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState, focused: bool) {
-    let load = &state.library.collection;
-    let title = load
-        .ready()
-        .map_or_else(|| " Nothing open ".to_string(), collection_title);
-    let block = pane_block(title, focused);
-    if load_message(
-        frame,
-        area,
-        &block,
-        load,
-        "Open a playlist from the left pane, or an album or artist from a search.",
-    ) {
+/// The main pane: one header row, one empty row, then the tab's list.
+fn draw_main(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
+    if area.height < 3 || area.width < 10 {
         return;
     }
-    let Some(collection) = load.ready() else {
-        return;
+    ui.regions.push(Region {
+        rect: area,
+        hit: Hit::MainArea,
+    });
+    let header = Rect::new(area.x, area.y, area.width, 1);
+    let list = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+    let look = ListLook {
+        two_line: !ui.compact,
+        focused: ui.focus == Focus::Main,
+        add: true,
+        hit: Hit::Row,
+        title: FG,
     };
-    if collection.items.is_empty() {
-        message(frame, area, block, "Empty.", Style::new().fg(DIM));
+    let library = &state.library;
+    let mut title = Strip::default();
+    title.text("  ", fg(DIM));
+    match ui.tab {
+        Tab::Library => {
+            let Some(collection) = library.collection.ready() else {
+                title.text("Nothing open", bold(FG));
+                title.render(frame, header, &mut ui.regions);
+                load_note(
+                    frame,
+                    list,
+                    &library.collection,
+                    "Open a playlist from the left, or an album or artist from a search.",
+                );
+                return;
+            };
+            let mut buttons = Strip::default();
+            buttons.button(
+                " ▶ Play ",
+                Style::new().fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD),
+                Hit::PlayOpen,
+            );
+            buttons.text("  ", fg(DIM));
+            let shuffle = if state.playback.options.shuffle {
+                ACCENT
+            } else {
+                FG
+            };
+            buttons.button(
+                " ⇄ Shuffle ",
+                Style::new().fg(shuffle).bg(RULE),
+                Hit::Shuffle,
+            );
+            buttons.text("  ", fg(DIM));
+            let left = buttons.render_right(frame, header, &mut ui.regions);
+            title.text(clean(&collection.name), bold(FG));
+            title.text(format!("   {}", collection_meta(collection)), fg(DIM));
+            title.render(frame, left, &mut ui.regions);
+            if collection.items.is_empty() {
+                note(frame, list, "Empty.", DIM);
+                return;
+            }
+            let numbered = collection.kind != EntityKind::Artist;
+            let entries: Vec<Entry> = collection
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| Entry::media(i, item, numbered, state))
+                .collect();
+            draw_list(
+                frame,
+                list,
+                &entries,
+                ui.library_sel,
+                &mut ui.offsets.library,
+                &look,
+                &mut ui.regions,
+            );
+        }
+        Tab::Search => {
+            let typing = ui.mode == Mode::SearchInput;
+            let (text, style) = if typing {
+                (ui.input.clone(), fg(FG))
+            } else if library.search_query.is_empty() {
+                (
+                    "Search tracks, albums, artists, playlists".to_string(),
+                    fg(DIM),
+                )
+            } else {
+                (clean(&library.search_query), bold(FG))
+            };
+            title.text("⌕ ", fg(if typing { ACCENT } else { DIM }));
+            let cursor = header.x + title.width + width_of(&text);
+            title.text(text, style);
+            ui.regions.push(Region {
+                rect: header,
+                hit: Hit::SearchField,
+            });
+            title.render(frame, header, &mut ui.regions);
+            if typing {
+                frame.set_cursor_position(Position::new(
+                    cursor.min(header.right().saturating_sub(1)),
+                    header.y,
+                ));
+            }
+            if load_note(
+                frame,
+                list,
+                &library.search,
+                "Press / or click the line above, type, and press Enter.",
+            ) {
+                return;
+            }
+            let Some(results) = library.search.ready() else {
+                return;
+            };
+            if results.is_empty() {
+                note(frame, list, "Nothing found.", DIM);
+                return;
+            }
+            let mut entries = Vec::new();
+            let mut index = 0;
+            for (heading, items) in [
+                ("TRACKS", &results.tracks),
+                ("ALBUMS", &results.albums),
+                ("ARTISTS", &results.artists),
+                ("PLAYLISTS", &results.playlists),
+            ] {
+                if items.is_empty() {
+                    continue;
+                }
+                entries.push(Entry::heading(heading));
+                for item in items {
+                    entries.push(Entry::media(index, item, false, state));
+                    index += 1;
+                }
+            }
+            draw_list(
+                frame,
+                list,
+                &entries,
+                ui.search_sel,
+                &mut ui.offsets.search,
+                &look,
+                &mut ui.regions,
+            );
+        }
+        Tab::Queue => {
+            let upcoming = &state.queue.upcoming;
+            title.text("Queue", bold(FG));
+            title.text(format!("   {} upcoming", upcoming.len()), fg(DIM));
+            title.render(frame, header, &mut ui.regions);
+            if upcoming.is_empty() {
+                note(frame, list, "Nothing queued.", DIM);
+                return;
+            }
+            let entries: Vec<Entry> = upcoming
+                .iter()
+                .enumerate()
+                .map(|(index, queued)| Entry {
+                    index: Some(index),
+                    marker: (index + 1).to_string(),
+                    title: clean(queued.track.display_name()),
+                    sub: clean(&queued.track.artist_line()),
+                    album: queued
+                        .track
+                        .album
+                        .as_ref()
+                        .and_then(|a| a.name.as_deref())
+                        .map(clean)
+                        .unwrap_or_default(),
+                    time: queued.track.duration_ms.map(clock).unwrap_or_default(),
+                    lit: false,
+                })
+                .collect();
+            let look = ListLook { add: false, ..look };
+            draw_list(
+                frame,
+                list,
+                &entries,
+                ui.queue_sel,
+                &mut ui.offsets.queue,
+                &look,
+                &mut ui.regions,
+            );
+        }
+        Tab::Devices => {
+            title.text("Devices", bold(FG));
+            title.text("   Enter or a double click moves playback there", fg(DIM));
+            title.render(frame, header, &mut ui.regions);
+            if load_note(frame, list, &library.devices, "No devices loaded.") {
+                return;
+            }
+            let Some(devices) = library.devices.ready() else {
+                return;
+            };
+            if devices.is_empty() {
+                note(frame, list, "No devices are online.", DIM);
+                return;
+            }
+            let entries: Vec<Entry> = devices
+                .iter()
+                .enumerate()
+                .map(|(index, device)| Entry {
+                    index: Some(index),
+                    marker: if device.is_active {
+                        "◉".into()
+                    } else {
+                        "○".into()
+                    },
+                    title: clean(&device.name),
+                    sub: if device.id.is_none() {
+                        format!("{} · cannot be controlled from here", device.kind)
+                    } else if device.is_active {
+                        format!("{} · playing here", device.kind)
+                    } else {
+                        device.kind.clone()
+                    },
+                    album: String::new(),
+                    time: device
+                        .volume
+                        .map(|v| format!("vol {v}"))
+                        .unwrap_or_default(),
+                    lit: device.is_active,
+                })
+                .collect();
+            let look = ListLook { add: false, ..look };
+            draw_list(
+                frame,
+                list,
+                &entries,
+                ui.devices_sel,
+                &mut ui.offsets.devices,
+                &look,
+                &mut ui.regions,
+            );
+        }
+    }
+}
+
+fn draw_scrubber(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState, now_ms: u64) {
+    let duration = state.playback.duration_ms().filter(|d| *d > 0);
+    let position = ui.scrub_ms.unwrap_or_else(|| state.progress_ms(now_ms));
+    let left = format!("  {} ", clock(position));
+    let right = match duration {
+        Some(duration) => format!(" {}  ", clock(duration)),
+        None => "  ".to_string(),
+    };
+    let (left_width, right_width) = (width_of(&left), width_of(&right));
+    if area.width <= left_width + right_width + 2 {
         return;
     }
-    let rows = collection
-        .items
-        .iter()
-        .map(|item| item_row(item, state))
-        .collect();
-    render_table(
-        frame,
-        area,
-        table(rows, &ITEM_WIDTHS, block, focused),
-        Some(ui.collection_sel),
-        &mut ui.offsets.collection,
+    let bar = Rect::new(
+        area.x + left_width,
+        area.y,
+        area.width - left_width - right_width,
+        1,
     );
-}
-
-fn draw_queue(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
-    let focused = ui.focus == Pane::Queue;
-    let upcoming = &state.queue.upcoming;
-    let block = pane_block(format!(" Queue ({}) ", upcoming.len()), focused);
-    if upcoming.is_empty() {
-        message(frame, area, block, "Nothing queued.", Style::new().fg(DIM));
-        return;
-    }
-    let rows = upcoming
-        .iter()
-        .map(|entry| {
-            Row::new([
-                Cell::from(clean(entry.track.display_name())),
-                Cell::from(clean(&entry.track.artist_line())).style(Style::new().fg(DIM)),
-            ])
-        })
-        .collect();
-    render_table(
-        frame,
-        area,
-        table(
-            rows,
-            &[Constraint::Fill(3), Constraint::Fill(2)],
-            block,
-            focused,
-        ),
-        Some(ui.queue_sel),
-        &mut ui.offsets.queue,
-    );
-}
-
-fn soloist_label(status: &SoloistStatus) -> String {
-    match status {
-        SoloistStatus::Disconnected => "soloist disconnected".into(),
-        SoloistStatus::Connecting => "connecting to soloist…".into(),
-        SoloistStatus::Connected => "connected".into(),
-        SoloistStatus::Reconnecting { attempt } => format!("reconnecting (attempt {attempt})"),
-        SoloistStatus::BinaryNotFound => "soloist binary not found".into(),
-        SoloistStatus::BinaryExpired => "soloist build expired — install a newer one".into(),
-        SoloistStatus::Failed { reason } => format!("soloist failed: {reason}"),
-    }
-}
-
-fn draw_now_playing(frame: &mut Frame, area: Rect, state: &AppState, now_ms: u64) {
-    let playback = &state.playback;
-    let device = match (&state.soloist, &state.device) {
-        (SoloistStatus::Connected, Some(device)) if !device.logged_in => {
-            format!(
-                " {} — not logged in (pair soloist once) ",
-                device.device_name
-            )
-        }
-        (SoloistStatus::Connected, Some(device)) if device.is_active => {
-            format!(" {} — active ", device.device_name)
-        }
-        (SoloistStatus::Connected, Some(device)) => {
-            format!(
-                " {} — not the active device (d to activate) ",
-                device.device_name
-            )
-        }
-        (status, _) => format!(" {} ", soloist_label(status)),
-    };
-    let mut badges = Vec::new();
-    if let Some(quality) = &playback.audio_quality {
-        badges.push(quality.badge());
-    }
-    if let Some(volume) = playback.volume {
-        badges.push(format!("vol {volume}"));
-    }
-    if playback.options.shuffle {
-        badges.push("shuffle".into());
-    }
-    if playback.options.repeat != RepeatMode::Off {
-        badges.push(format!("repeat {}", playback.options.repeat));
-    }
-    let mut block = Block::bordered()
-        .border_style(Style::new().fg(DIM))
-        .title(clean(&device));
-    if !badges.is_empty() {
-        block = block.title_bottom(Line::from(format!(" {} ", badges.join(" · "))).right_aligned());
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [title_area, gauge_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
-
-    let glyph = match playback.status {
-        PlaybackStatus::Playing => "▶",
-        PlaybackStatus::Paused => "⏸",
-        PlaybackStatus::Buffering => "…",
-        PlaybackStatus::Stopped => "■",
-        PlaybackStatus::Unknown => "?",
-    };
-    let Some(track) = &playback.track else {
-        frame.render_widget(
-            Paragraph::new(format!("{glyph} nothing playing")).style(Style::new().fg(DIM)),
-            title_area,
-        );
-        return;
-    };
-    let mut title = vec![
-        Span::styled(format!("{glyph} "), Style::new().fg(ACCENT)),
-        Span::styled(
-            clean(track.display_name()),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-    ];
-    let artists = track.artist_line();
-    if !artists.is_empty() {
-        title.push(Span::raw(format!(" — {}", clean(&artists))));
-    }
-    if let Some(album) = track.album.as_ref().and_then(|a| a.name.as_deref()) {
-        title.push(Span::styled(
-            format!("  ({})", clean(album)),
-            Style::new().fg(DIM),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(title)), title_area);
-
-    let position = state.progress_ms(now_ms);
-    let (ratio, label) = match track.duration_ms {
-        Some(duration) if duration > 0 => (
-            (position as f64 / duration as f64).clamp(0.0, 1.0),
-            format!("{} / {}", clock(position), clock(duration)),
-        ),
-        _ => (0.0, clock(position)),
-    };
+    let ratio = duration.map_or(0.0, |d| (position as f64 / d as f64).clamp(0.0, 1.0));
+    let filled = ((f64::from(bar.width) * ratio).round() as u16).min(bar.width);
+    cell(frame, area.x, area.y, left_width, &left, fg(FG), false);
     frame.render_widget(
-        LineGauge::default()
-            .ratio(ratio)
-            .label(label)
-            .filled_symbol("━")
-            .unfilled_symbol("─")
-            .filled_style(Style::new().fg(ACCENT))
-            .unfilled_style(Style::new().fg(DIM)),
-        gauge_area,
+        Paragraph::new(Line::from(vec![
+            Span::styled("━".repeat(usize::from(filled)), fg(ACCENT)),
+            Span::styled("━".repeat(usize::from(bar.width - filled)), fg(RULE)),
+        ])),
+        bar,
+    );
+    cell(
+        frame,
+        bar.right(),
+        area.y,
+        right_width,
+        &right,
+        fg(FG),
+        false,
+    );
+    if duration.is_some() {
+        ui.regions.push(Region {
+            rect: bar,
+            hit: Hit::Seek,
+        });
+    }
+}
+
+fn draw_transport(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
+    let playback = &state.playback;
+    let mut right = Strip::default();
+    let on = |active: bool| if active { fg(ACCENT) } else { fg(DIM) };
+    let shuffle = playback.options.shuffle;
+    right.button(
+        format!(" ⇄ {} ", if shuffle { "on" } else { "off" }),
+        on(shuffle),
+        Hit::Shuffle,
+    );
+    let repeat = playback.options.repeat;
+    right.button(
+        format!(
+            " ↻ {} ",
+            match repeat {
+                RepeatMode::Off => "off",
+                RepeatMode::Context => "all",
+                RepeatMode::Track => "one",
+            }
+        ),
+        on(repeat != RepeatMode::Off),
+        Hit::Repeat,
+    );
+    right.text("  vol ", fg(DIM));
+    let volume_start = right.width;
+    let volume = playback.volume.unwrap_or(0).min(100);
+    let lit = (u16::from(volume) * VOLUME_CELLS + 50) / 100;
+    right.text("▮".repeat(usize::from(lit)), fg(ACCENT));
+    right.text("▯".repeat(usize::from(VOLUME_CELLS - lit)), fg(RULE));
+    right.hits.push((volume_start, VOLUME_CELLS, Hit::Volume));
+    right.text(
+        match playback.volume {
+            Some(volume) => format!(" {volume:>3}  "),
+            None => "   –  ".to_string(),
+        },
+        fg(FG),
+    );
+    let left_area = if area.width >= 70 {
+        right.render_right(frame, area, &mut ui.regions)
+    } else {
+        area
+    };
+
+    let mut left = Strip::default();
+    left.text("  ", fg(DIM));
+    left.button(" ◀◀ ", fg(FG), Hit::Previous);
+    left.text(" ", fg(DIM));
+    let toggle = if playback.status.is_active() {
+        " ❚❚ "
+    } else {
+        " ▶  "
+    };
+    left.button(
+        toggle,
+        Style::new().fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD),
+        Hit::Toggle,
+    );
+    left.text(" ", fg(DIM));
+    left.button(" ▶▶ ", fg(FG), Hit::Next);
+    left.text("   ", fg(DIM));
+    match &playback.track {
+        Some(track) => {
+            left.text(clean(track.display_name()), bold(FG));
+            let mut by = clean(&track.artist_line());
+            if let Some(album) = track.album.as_ref().and_then(|a| a.name.as_deref()) {
+                if !by.is_empty() {
+                    by.push_str(" — ");
+                }
+                by.push_str(&clean(album));
+            }
+            if !by.is_empty() {
+                left.text(format!("   {by}"), fg(DIM));
+            }
+            if playback.status == PlaybackStatus::Buffering {
+                left.text("   buffering…", fg(DIM));
+            }
+        }
+        None => {
+            left.text("Nothing playing", fg(DIM));
+        }
+    }
+    left.render(
+        frame,
+        Rect::new(
+            left_area.x,
+            left_area.y,
+            left_area.width.saturating_sub(1),
+            left_area.height,
+        ),
+        &mut ui.regions,
     );
 }
 
-/// The one-line footer: the search prompt, else the most pressing message.
+/// The one-line footer: the most pressing message, else the key hints.
 fn draw_footer(frame: &mut Frame, area: Rect, ui: &Ui, state: &AppState, now_ms: u64) {
-    if ui.mode == Mode::SearchInput {
-        let prompt = format!("/{}", ui.input);
-        let width = u16::try_from(Line::from(prompt.as_str()).width()).unwrap_or(u16::MAX);
-        frame.render_widget(Paragraph::new(prompt), area);
-        frame.set_cursor_position(Position::new(
-            area.x
-                .saturating_add(width)
-                .min(area.right().saturating_sub(1)),
-            area.y,
-        ));
-        return;
-    }
-    let warn = Style::new().fg(Color::Yellow);
-    let (text, style) = if let Some(error) = &state.last_error {
-        (
-            format!("{error}  (Esc to dismiss)"),
-            Style::new().fg(Color::Red),
-        )
+    let (text, color) = if let Some(error) = &state.last_error {
+        (format!("{error}  (Esc to dismiss)"), ERROR)
     } else if let Some(notice) = &ui.notice {
-        (notice.clone(), warn)
+        (notice.clone(), WARN)
     } else if let Some(until) = state.library.quota_until_ms.filter(|until| *until > now_ms) {
         (
             format!(
                 "Spotify API quota exceeded; search and lists are paused for {}s. Playback is unaffected.",
                 (until - now_ms).div_ceil(1000)
             ),
-            warn,
+            WARN,
         )
     } else if state.auth == AuthState::LoggedOut {
         (
             "Not logged in to the Web API — run sp-cli login for search and playlists.".into(),
-            warn,
+            WARN,
         )
     } else if state.auth == AuthState::NeedsReauth {
         (
             "The Spotify session expired — run sp-cli login again.".into(),
-            warn,
+            WARN,
         )
     } else if let Some(days) = state
         .soloist_expires_in_days(now_ms)
@@ -507,7 +966,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, ui: &Ui, state: &AppState, now_ms:
     {
         (
             format!("The soloist build expires in {days} day(s) — download a new one."),
-            warn,
+            WARN,
         )
     } else if let AuthState::LoggedIn {
         refresh_expires_in_days: Some(days),
@@ -515,94 +974,106 @@ fn draw_footer(frame: &mut Frame, area: Rect, ui: &Ui, state: &AppState, now_ms:
     {
         (
             format!("The Web API login expires in {days} day(s) — run sp-cli login to renew."),
-            warn,
+            WARN,
         )
+    } else if ui.mode == Mode::SearchInput {
+        ("Enter search   Esc cancel".into(), DIM)
     } else {
         (
-            "? help   / search   Space play/pause   n next   b previous   q quit".into(),
-            Style::new().fg(DIM),
+            "? keys   / search   Space play/pause   Tab switch list   z compact   q quit".into(),
+            Color::Rgb(84, 91, 104),
         )
     };
-    frame.render_widget(Paragraph::new(text).style(style), area);
+    frame.render_widget(Paragraph::new(format!("  {text}")).style(fg(color)), area);
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
     let height = u16::try_from(HELP.len())
         .unwrap_or(u16::MAX)
         .saturating_add(2);
-    let popup = area.centered(Constraint::Length(74), Constraint::Length(height));
+    let popup = area.centered(Constraint::Length(76), Constraint::Length(height));
     let lines: Vec<Line> = HELP
         .iter()
         .map(|(keys, what)| {
             Line::from(vec![
-                Span::styled(format!(" {keys:<15}"), Style::new().fg(ACCENT)),
-                Span::raw(*what),
+                Span::styled(format!("  {keys:<14}"), fg(ACCENT)),
+                Span::styled(*what, fg(FG)),
             ])
         })
         .collect();
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys (any key closes) ")),
+        Paragraph::new(lines).style(Style::new().bg(BG)).block(
+            Block::bordered()
+                .border_style(fg(RULE))
+                .title(Span::styled(" Keys and mouse — any key closes ", fg(DIM))),
+        ),
         popup,
     );
 }
 
-/// Draws one frame. `now_ms` is the wall clock used for the progress bar.
+/// Draws one frame and records its clickable regions in `ui.regions`.
+/// `now_ms` is the wall clock used for the progress bar.
 pub fn draw(frame: &mut Frame, ui: &mut Ui, state: &AppState, now_ms: u64) {
     ui.clamp(state);
-    let [top, now_playing, footer] = Layout::vertical([
-        Constraint::Min(3),
-        Constraint::Length(4),
+    ui.regions.clear();
+    let area = frame.area();
+    frame.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), area);
+    let [
+        tabs,
+        top_rule,
+        body,
+        bottom_rule,
+        scrubber,
+        transport,
+        footer,
+    ] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
+    .areas(area);
+    draw_tabs(frame, tabs, ui, state);
+    rule(frame, top_rule);
 
-    // Narrow terminals drop the side panes unless one of them has the focus.
-    let show_playlists = top.width >= 70 || ui.focus == Pane::Playlists;
-    let show_queue = top.width >= 110 || ui.focus == Pane::Queue;
-    let show_main = top.width >= 70 || ui.focus == Pane::Main;
-    let [playlists, main, queue] = Layout::horizontal([
-        Constraint::Length(if show_playlists { 30 } else { 0 }),
-        if show_main {
-            Constraint::Min(0)
-        } else {
-            Constraint::Length(0)
-        },
-        if !show_queue {
-            Constraint::Length(0)
-        } else if show_main {
-            Constraint::Length(36)
-        } else {
-            Constraint::Min(0)
-        },
-    ])
-    .areas(top);
+    if body.width >= TWO_PANE_MIN_WIDTH {
+        let [sidebar, divider, main] = Layout::horizontal([
+            Constraint::Length(SIDEBAR_WIDTH),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(body);
+        draw_sidebar(frame, sidebar, ui, state);
+        frame.render_widget(
+            Paragraph::new(vec![Line::from("│"); usize::from(divider.height)]).style(fg(RULE)),
+            divider,
+        );
+        draw_main(frame, main, ui, state);
+    } else if ui.focus == Focus::Sidebar {
+        draw_sidebar(frame, body, ui, state);
+    } else {
+        draw_main(frame, body, ui, state);
+    }
 
-    if show_playlists && playlists.width > 2 {
-        draw_playlists(frame, playlists, ui, state);
-    }
-    if show_main && main.width > 2 {
-        let focused = ui.focus == Pane::Main;
-        match ui.main {
-            MainView::Search => draw_search(frame, main, ui, state, focused),
-            MainView::Collection => draw_collection(frame, main, ui, state, focused),
-        }
-    }
-    if show_queue && queue.width > 2 {
-        draw_queue(frame, queue, ui, state);
-    }
-    draw_now_playing(frame, now_playing, state, now_ms);
+    rule(frame, bottom_rule);
+    draw_scrubber(frame, scrubber, ui, state, now_ms);
+    draw_transport(frame, transport, ui, state);
     draw_footer(frame, footer, ui, state, now_ms);
     if ui.help {
-        draw_help(frame, frame.area());
+        draw_help(frame, area);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use sp_core::{DeviceInfo, Playback, PositionAnchor, Track};
+    use sp_core::{AppCommand, DeviceInfo, Playback, PositionAnchor, Track};
 
     use super::*;
     use crate::ui::tests::sample_state;
@@ -641,70 +1112,107 @@ mod tests {
         state
     }
 
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// The rectangle a hit was drawn at in the last frame.
+    fn rect_of(ui: &Ui, hit: Hit) -> Rect {
+        ui.regions
+            .iter()
+            .rev()
+            .find(|region| region.hit == hit)
+            .unwrap_or_else(|| panic!("{hit:?} is not on screen"))
+            .rect
+    }
+
+    fn click(ui: &mut Ui, state: &AppState, hit: Hit, at_ms: u64) -> Vec<AppCommand> {
+        let rect = rect_of(ui, hit);
+        ui.on_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y),
+            state,
+            at_ms,
+        )
+    }
+
     #[test]
-    fn a_wide_screen_shows_all_three_panes_and_the_player() {
+    fn the_library_tab_shows_the_open_playlist_and_the_player() {
         let state = playing(sample_state());
-        let mut ui = Ui {
-            focus: Pane::Main,
-            main: MainView::Collection,
-            ..Ui::default()
-        };
-        let text = screen(&mut ui, &state, 140, 20);
+        let mut ui = Ui::default();
+        let text = screen(&mut ui, &state, 132, 30);
         for expected in [
-            "Playlists",
+            "Library",
+            "Devices",
+            "PLAYLISTS",
             "playlist p1",
             "Open playlist",
             "8 of 30 tracks",
+            "▶ Play",
             "track c0",
-            "Queue (2)",
-            "queued 1",
-            "spotify-rust — active",
-            "▶ Now Song",
+            "an album",
+            "1:01",
+            "◉ spotify-rust",
+            "Now Song",
             // 60 s at the anchor plus 3 s of wall clock.
-            "1:03 / 2:00",
-            "vol 40",
-            "? help",
+            "1:03",
+            "2:00",
+            "vol",
+            "? keys",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
-        // The playing track is marked in the list.
-        let marked = text.lines().find(|l| l.contains("track c1")).unwrap();
-        assert!(marked.contains('▶'), "{marked}");
-    }
-
-    #[test]
-    fn emoji_sequences_are_reduced_to_their_base_characters() {
-        assert_eq!(clean("a⚡️ b"), "a⚡ b");
-        assert_eq!(
-            clean(
-                "x👨‍👩y	z
-"
-            ),
-            "x👨👩yz"
+        // The playing track is marked, and rows take two lines: the artist
+        // sits under the title.
+        let lines: Vec<&str> = text.lines().collect();
+        let marked = lines.iter().position(|l| l.contains("track c1")).unwrap();
+        assert!(lines[marked].contains('▶'), "{}", lines[marked]);
+        assert!(
+            lines[marked + 1].contains("someone"),
+            "{}",
+            lines[marked + 1]
         );
+
+        // Compact rows put the artist beside the title and fit twice as many.
+        ui.compact = true;
+        let compact = screen(&mut ui, &state, 132, 30);
+        let line = compact.lines().find(|l| l.contains("track c1")).unwrap();
+        assert!(line.contains("someone"), "{line}");
     }
 
     #[test]
-    fn search_results_are_grouped_and_messages_replace_missing_lists() {
+    fn the_other_tabs_and_missing_lists_render() {
         let mut state = sample_state();
         let mut ui = Ui {
-            focus: Pane::Main,
+            tab: Tab::Search,
             ..Ui::default()
         };
-        let text = screen(&mut ui, &state, 120, 24);
-        for expected in ["Search: q", "Tracks", "Albums", "Artists", "album al"] {
+        let text = screen(&mut ui, &state, 120, 30);
+        for expected in ["⌕ q", "TRACKS", "ALBUMS", "ARTISTS", "album al"] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        ui.tab = Tab::Queue;
+        assert!(screen(&mut ui, &state, 120, 30).contains("queued 1"));
+        ui.tab = Tab::Devices;
+        let text = screen(&mut ui, &state, 120, 30);
+        for expected in ["Kitchen", "Speaker", "playing here", "vol 40"] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
 
+        ui.tab = Tab::Search;
         state.library.search = Load::Failed("boom happened".into());
         state.library.playlists = Load::Loading;
         state.last_error = Some("engine said no".into());
-        let text = screen(&mut ui, &state, 120, 24);
+        let text = screen(&mut ui, &state, 120, 30);
         for expected in [
             "boom happened",
             "Loading…",
             "engine said no",
-            "nothing playing",
+            "Nothing playing",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -714,24 +1222,240 @@ mod tests {
     fn the_prompt_help_and_tiny_screens_render() {
         let state = sample_state();
         let mut ui = Ui {
+            tab: Tab::Search,
             mode: Mode::SearchInput,
             input: "daft".into(),
             ..Ui::default()
         };
-        assert!(screen(&mut ui, &state, 100, 20).contains("/daft"));
+        assert!(screen(&mut ui, &state, 100, 20).contains("⌕ daft"));
         ui.mode = Mode::Normal;
         ui.help = true;
         assert!(screen(&mut ui, &state, 100, 30).contains("add the selected track"));
         ui.help = false;
-        // Narrow: only the focused pane is shown; nothing panics when tiny.
-        let text = screen(&mut ui, &state, 50, 12);
-        assert!(text.contains("Playlists") && !text.contains("Queue"));
-        for (width, height) in [(1, 1), (3, 2), (10, 4), (20, 6)] {
+        // Narrow: only the focused list is shown; nothing panics when tiny.
+        ui.tab = Tab::Library;
+        let text = screen(&mut ui, &state, 60, 14);
+        assert!(text.contains("PLAYLISTS") && !text.contains("Open playlist"));
+        ui.focus = Focus::Main;
+        let text = screen(&mut ui, &state, 60, 14);
+        assert!(!text.contains("PLAYLISTS") && text.contains("Open playlist"));
+        for (width, height) in [(1, 1), (3, 2), (10, 4), (20, 6), (40, 8)] {
             screen(&mut ui, &state, width, height);
         }
         // A selection past the end of every list is pulled back in.
-        ui.playlists_sel = 500;
+        ui.sidebar_sel = 500;
         screen(&mut ui, &AppState::default(), 100, 20);
-        assert_eq!(ui.playlists_sel, 0);
+        assert_eq!(ui.sidebar_sel, 0);
+    }
+
+    #[test]
+    fn a_long_list_scrolls_to_keep_the_selection_on_screen() {
+        let state = sample_state();
+        let mut ui = Ui {
+            focus: Focus::Main,
+            library_sel: 7,
+            ..Ui::default()
+        };
+        // 14 rows: 7 for chrome and the header leave room for 3 two-line rows.
+        let text = screen(&mut ui, &state, 100, 14);
+        assert!(
+            text.contains("track c7") && !text.contains("track c0"),
+            "{text}"
+        );
+        assert_eq!(ui.offsets.library, 5);
+        ui.library_sel = 0;
+        let text = screen(&mut ui, &state, 100, 14);
+        assert!(
+            text.contains("track c0") && !text.contains("track c7"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn clicks_select_and_double_clicks_activate() {
+        let state = playing(sample_state());
+        let mut ui = Ui::default();
+        screen(&mut ui, &state, 132, 30);
+
+        // One click on a track selects it and moves the focus there.
+        assert!(click(&mut ui, &state, Hit::Row(2), 1_000).is_empty());
+        assert_eq!((ui.focus, ui.library_sel), (Focus::Main, 2));
+        // A second one soon after plays it; a third starts over.
+        assert_eq!(
+            click(&mut ui, &state, Hit::Row(2), 1_200),
+            vec![AppCommand::Play {
+                uri: "spotify:track:c2".into()
+            }]
+        );
+        assert!(click(&mut ui, &state, Hit::Row(2), 1_300).is_empty());
+        // Two slow clicks are two selections.
+        assert!(click(&mut ui, &state, Hit::Row(1), 5_000).is_empty());
+        assert!(click(&mut ui, &state, Hit::Row(1), 9_000).is_empty());
+
+        // The selected row shows a "+" that queues it; so does a right click.
+        screen(&mut ui, &state, 132, 30);
+        assert_eq!(
+            click(&mut ui, &state, Hit::AddRow(1), 10_000),
+            vec![AppCommand::AddToQueue {
+                uri: "spotify:track:c1".into()
+            }]
+        );
+        let row = rect_of(&ui, Hit::Row(0));
+        assert_eq!(
+            ui.on_mouse(
+                mouse(MouseEventKind::Down(MouseButton::Right), row.x + 8, row.y),
+                &state,
+                11_000
+            ),
+            vec![AppCommand::AddToQueue {
+                uri: "spotify:track:c0".into()
+            }]
+        );
+
+        // A double click on a playlist in the sidebar opens it.
+        assert!(click(&mut ui, &state, Hit::Sidebar(1), 20_000).is_empty());
+        assert_eq!(ui.focus, Focus::Sidebar);
+        assert_eq!(
+            click(&mut ui, &state, Hit::Sidebar(1), 20_100),
+            vec![AppCommand::OpenCollection {
+                uri: "spotify:playlist:p2".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn buttons_tabs_and_bars_respond_to_the_mouse() {
+        let state = playing(sample_state());
+        let mut ui = Ui::default();
+        screen(&mut ui, &state, 132, 30);
+        for (hit, expected) in [
+            (Hit::Toggle, AppCommand::TogglePlayPause),
+            (Hit::Next, AppCommand::Next),
+            (Hit::Previous, AppCommand::Previous),
+            (Hit::Repeat, AppCommand::CycleRepeat),
+            (Hit::Shuffle, AppCommand::ToggleShuffle),
+            (
+                Hit::PlayOpen,
+                AppCommand::Play {
+                    uri: "spotify:playlist:open".into(),
+                },
+            ),
+        ] {
+            assert_eq!(click(&mut ui, &state, hit, 0), vec![expected], "{hit:?}");
+        }
+
+        // Volume: the left end is 0, the right end 100; the wheel nudges it.
+        let volume = rect_of(&ui, Hit::Volume);
+        let press =
+            |ui: &mut Ui, kind, column| ui.on_mouse(mouse(kind, column, volume.y), &state, 0);
+        let left = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(
+            press(&mut ui, left, volume.x),
+            vec![AppCommand::SetVolume { volume: 0 }]
+        );
+        assert_eq!(
+            press(&mut ui, left, volume.right() - 1),
+            vec![AppCommand::SetVolume { volume: 100 }]
+        );
+        assert_eq!(
+            press(&mut ui, MouseEventKind::ScrollUp, volume.x),
+            vec![AppCommand::AdjustVolume { delta: 5 }]
+        );
+
+        // Scrubbing: nothing is sent until the button is released, so a drag
+        // is one seek, to where it ended.
+        let bar = rect_of(&ui, Hit::Seek);
+        assert!(press_at(&mut ui, &state, left, bar.x, bar.y).is_empty());
+        assert_eq!(ui.scrub_ms, Some(0));
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        assert!(press_at(&mut ui, &state, drag, bar.right() - 1, bar.y + 3).is_empty());
+        assert_eq!(ui.scrub_ms, Some(120_000));
+        assert_eq!(
+            press_at(&mut ui, &state, MouseEventKind::Up(MouseButton::Left), 0, 0),
+            vec![AppCommand::Seek {
+                position_ms: 120_000
+            }]
+        );
+        assert_eq!(ui.scrub_ms, None);
+
+        // Tabs: Devices loads the list, Search opens the prompt, and a click
+        // elsewhere leaves it.
+        assert_eq!(
+            click(&mut ui, &state, Hit::Tab(Tab::Devices), 0),
+            vec![AppCommand::LoadDevices]
+        );
+        assert_eq!(ui.tab, Tab::Devices);
+        screen(&mut ui, &state, 132, 30);
+        assert!(click(&mut ui, &state, Hit::Row(1), 30_000).is_empty());
+        assert_eq!(
+            click(&mut ui, &state, Hit::Row(1), 30_100),
+            vec![AppCommand::TransferPlayback {
+                device_id: "dev-b".into()
+            }]
+        );
+        assert!(click(&mut ui, &state, Hit::Tab(Tab::Search), 0).is_empty());
+        assert_eq!((ui.tab, ui.mode), (Tab::Search, Mode::SearchInput));
+        screen(&mut ui, &state, 132, 30);
+        click(&mut ui, &state, Hit::Tab(Tab::Queue), 0);
+        assert_eq!((ui.tab, ui.mode), (Tab::Queue, Mode::Normal));
+        click(&mut ui, &state, Hit::Compact, 0);
+        assert!(ui.compact);
+        click(&mut ui, &state, Hit::Help, 0);
+        assert!(ui.help);
+    }
+
+    fn press_at(
+        ui: &mut Ui,
+        state: &AppState,
+        kind: MouseEventKind,
+        column: u16,
+        row: u16,
+    ) -> Vec<AppCommand> {
+        ui.on_mouse(mouse(kind, column, row), state, 0)
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_list_under_the_pointer() {
+        let state = sample_state();
+        let mut ui = Ui::default();
+        screen(&mut ui, &state, 132, 30);
+        let row = rect_of(&ui, Hit::Row(0));
+        let commands = press_at(
+            &mut ui,
+            &state,
+            MouseEventKind::ScrollDown,
+            row.x + 4,
+            row.y,
+        );
+        // Three rows down in the main list, focus left where it was; row 3 of
+        // 8 is close enough to the end to ask for the next page.
+        assert_eq!(commands, vec![AppCommand::LoadMoreCollection]);
+        assert_eq!((ui.library_sel, ui.focus), (3, Focus::Sidebar));
+        let side = rect_of(&ui, Hit::SidebarArea);
+        press_at(
+            &mut ui,
+            &state,
+            MouseEventKind::ScrollDown,
+            side.x + 1,
+            side.bottom() - 1,
+        );
+        assert_eq!(ui.sidebar_sel, 1);
+        press_at(
+            &mut ui,
+            &state,
+            MouseEventKind::ScrollUp,
+            side.x + 1,
+            side.bottom() - 1,
+        );
+        assert_eq!(ui.sidebar_sel, 0);
+    }
+
+    #[test]
+    fn emoji_sequences_are_reduced_to_their_base_characters() {
+        assert_eq!(clean("a\u{26A1}\u{FE0F} b"), "a\u{26A1} b");
+        assert_eq!(
+            clean("x\u{1F468}\u{200D}\u{1F469}y\tz\n"),
+            "x\u{1F468}\u{1F469}yz"
+        );
     }
 }

@@ -4,7 +4,7 @@
 
 use sp_core::{
     ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, AuthState, Collection,
-    EntityKind, MediaItem, SearchResults, SpotifyUri,
+    ConnectDevice, EntityKind, MediaItem, SearchResults, SpotifyUri,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -15,6 +15,7 @@ use crate::models::{Album, Artist, Page, PlayableItem, Playlist, PlaylistEntry, 
 use crate::token::{TokenError, TokenSource};
 
 const BUFFER: usize = 32;
+const TRANSFER_SETTLE: std::time::Duration = std::time::Duration::from_millis(700);
 const PAGE: u32 = 50;
 /// Upper bound on the playlists fetched for the sidebar (4 requests).
 const MAX_PLAYLISTS: usize = 200;
@@ -91,10 +92,33 @@ async fn serve<T: TokenSource>(
             }
             Ok(ApiData::Playlists(playlists))
         }
+        ApiRequestKind::Devices => devices(client).await,
+        ApiRequestKind::Transfer { device_id, play } => {
+            client.transfer_playback(&device_id, play).await?;
+            // Spotify needs a moment before the device list shows the move.
+            tokio::time::sleep(TRANSFER_SETTLE).await;
+            devices(client).await
+        }
         ApiRequestKind::Collection { uri, offset } => collection(client, &uri, offset)
             .await
             .map(ApiData::Collection),
     }
+}
+
+async fn devices<T: TokenSource>(client: &ApiClient<T>) -> Result<ApiData, ApiError> {
+    let devices = client.devices().await?;
+    Ok(ApiData::Devices(
+        devices
+            .into_iter()
+            .map(|device| ConnectDevice {
+                id: device.id,
+                name: device.name,
+                kind: format!("{:?}", device.device_type),
+                is_active: device.is_active == Some(true),
+                volume: device.volume_percent.and_then(|v| u8::try_from(v).ok()),
+            })
+            .collect(),
+    ))
 }
 
 async fn collection<T: TokenSource>(
@@ -180,6 +204,11 @@ fn track_item(track: &Track) -> Option<MediaItem> {
         kind: EntityKind::Track,
         name: track.name.clone(),
         detail: track.artist_line(),
+        album: track
+            .album
+            .as_ref()
+            .map(|a| a.name.clone())
+            .filter(|n| !n.is_empty()),
         duration_ms: track.duration_ms,
     })
 }
@@ -200,6 +229,7 @@ fn album_item(album: &Album) -> Option<MediaItem> {
         kind: EntityKind::Album,
         name: album.name.clone(),
         detail: album_detail(album),
+        album: None,
         duration_ms: None,
     })
 }
@@ -210,6 +240,7 @@ fn artist_item(artist: &Artist) -> Option<MediaItem> {
         kind: EntityKind::Artist,
         name: artist.name.clone(),
         detail: String::new(),
+        album: None,
         duration_ms: None,
     })
 }
@@ -228,6 +259,7 @@ fn playlist_item(playlist: &Playlist) -> Option<MediaItem> {
         kind: EntityKind::Playlist,
         name: playlist.name.clone(),
         detail: owner_name(playlist),
+        album: None,
         duration_ms: None,
     })
 }
@@ -244,6 +276,7 @@ fn entry_item(entry: &PlaylistEntry) -> Option<MediaItem> {
                 .as_ref()
                 .map(|show| show.name.clone())
                 .unwrap_or_default(),
+            album: None,
             duration_ms: episode.duration_ms,
         }),
         PlayableItem::Unknown { .. } => None,

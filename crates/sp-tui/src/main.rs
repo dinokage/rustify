@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind, MouseEventKind,
+};
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
 use sp_app::{App, StartOptions};
@@ -80,7 +82,19 @@ async fn main() -> Result<()> {
 
     // `init` also installs a panic hook that restores the terminal.
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, app).await;
+    // Mouse reporting is switched off again on the way out, also when the
+    // way out is a panic: a terminal left reporting prints escape codes.
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        previous_hook(info);
+    }));
+    let captured = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+    let result = match captured {
+        Ok(()) => run(&mut terminal, app).await,
+        Err(error) => Err(error).context("enabling mouse support"),
+    };
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
@@ -115,6 +129,18 @@ async fn run(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
                         }
                     }
                     dirty = true;
+                }
+                Some(Ok(Event::Mouse(mouse))) => {
+                    // Plain pointer movement does nothing here.
+                    if mouse.kind != MouseEventKind::Moved {
+                        let state = app.state.borrow().clone();
+                        for command in ui.on_mouse(mouse, &state, now_unix_ms()) {
+                            if !app.core.send(command).await {
+                                bail!("the core stopped unexpectedly");
+                            }
+                        }
+                        dirty = true;
+                    }
                 }
                 Some(Ok(_)) => dirty = true,
                 Some(Err(error)) => return Err(error).context("reading terminal input"),
