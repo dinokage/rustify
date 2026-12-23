@@ -19,7 +19,8 @@ use crate::error::{
 use crate::library::{LIBRARY_MAX_URIS, chunk_uris};
 use crate::models::{
     Album, AlbumGroup, Artist, CursorPage, Device, DevicesResponse, FollowedArtistsResponse, Page,
-    PlayHistory, Playlist, PlaylistEntry, SearchResults, SnapshotResponse, Track, User,
+    PlayHistory, Playlist, PlaylistEntry, SavedAlbum, SavedTrack, SearchResults, SnapshotResponse,
+    Track, User,
 };
 use crate::token::TokenSource;
 
@@ -447,6 +448,28 @@ impl<T: TokenSource> ApiClient<T> {
     /// `DELETE /me/library`: removes the URIs, [`LIBRARY_MAX_URIS`] per request.
     pub async fn library_remove(&self, uris: &[SpotifyUri]) -> Result<(), ApiError> {
         self.library_mutation(Method::DELETE, uris).await
+    }
+
+    /// `GET /me/tracks`: the user's liked songs, newest first. (Reading is
+    /// still per type; only saving, removing and `contains` moved to
+    /// `/me/library`. Verified live 2026-12-23.)
+    pub async fn saved_tracks(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Page<SavedTrack>, ApiError> {
+        self.get_json("/me/tracks", &page_params(limit, offset))
+            .await
+    }
+
+    /// `GET /me/albums`: the user's saved albums, newest first.
+    pub async fn saved_albums(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Page<SavedAlbum>, ApiError> {
+        self.get_json("/me/albums", &page_params(limit, offset))
+            .await
     }
 
     /// `GET /me/library/contains`: one flag per input URI, in input order.

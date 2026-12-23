@@ -8,10 +8,12 @@ description = "Terminal UI for spotify-rust"
 [dependencies]
 sp-core.workspace = true
 sp-app.workspace = true
+sp-os.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
+image.workspace = true
 ratatui.workspace = true
 tokio.workspace = true
 tracing.workspace = true

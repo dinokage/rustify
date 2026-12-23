@@ -1,0 +1,15 @@
+[package]
+name = "sp-os"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Operating-system media controls for spotify-rust"
+
+[dependencies]
+sp-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+souvlaki = "0.9.3"
+core-foundation = "0.10"

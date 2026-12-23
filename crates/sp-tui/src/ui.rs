@@ -20,17 +20,25 @@ pub enum Tab {
     Library,
     Search,
     Queue,
+    Lyrics,
     Devices,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Library, Tab::Search, Tab::Queue, Tab::Devices];
+    pub const ALL: [Tab; 5] = [
+        Tab::Library,
+        Tab::Search,
+        Tab::Queue,
+        Tab::Lyrics,
+        Tab::Devices,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Library => "Library",
             Tab::Search => "Search",
             Tab::Queue => "Queue",
+            Tab::Lyrics => "Lyrics",
             Tab::Devices => "Devices",
         }
     }
@@ -64,6 +72,7 @@ pub enum Hit {
     SidebarArea,
     MainArea,
     PlayOpen,
+    QueueOpen,
     Shuffle,
     Repeat,
     Previous,
@@ -81,6 +90,15 @@ pub enum Hit {
 pub struct Region {
     pub rect: Rect,
     pub hit: Hit,
+}
+
+/// The playing track's cover, reduced to coloured cells: each cell shows two
+/// pixels, the upper as foreground and the lower as background of `▀`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    pub url: String,
+    /// Rows of `(upper, lower)` RGB pairs.
+    pub rows: Vec<Vec<([u8; 3], [u8; 3])>>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -105,6 +123,8 @@ pub struct Ui {
     pub search_sel: usize,
     pub queue_sel: usize,
     pub devices_sel: usize,
+    /// Top line of unsynced lyrics; synced ones follow the music.
+    pub lyrics_sel: usize,
     /// First visible entry of each list, kept between frames by the renderer.
     pub offsets: Offsets,
     /// One line per track instead of two.
@@ -113,6 +133,7 @@ pub struct Ui {
     pub quit: bool,
     /// A start-up problem worth keeping on screen (e.g. no client id).
     pub notice: Option<String>,
+    pub cover: Option<Cover>,
     /// Clickable regions of the frame on screen; later entries are on top.
     pub regions: Vec<Region>,
     /// Position the scrubber is being dragged to, until the button is released.
@@ -134,11 +155,13 @@ impl Default for Ui {
             search_sel: 0,
             queue_sel: 0,
             devices_sel: 0,
+            lyrics_sel: 0,
             offsets: Offsets::default(),
             compact: false,
             help: false,
             quit: false,
             notice: None,
+            cover: None,
             regions: Vec::new(),
             scrub_ms: None,
             last_click: None,
@@ -157,10 +180,50 @@ pub fn search_items(results: &SearchResults) -> Vec<&MediaItem> {
         .collect()
 }
 
+/// One row of the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideKind {
+    LikedSongs,
+    Playlist,
+    Album,
+    Artist,
+}
+
+pub struct SideItem<'a> {
+    pub kind: SideKind,
+    pub name: &'a str,
+    /// ~None~ for the liked songs, which have no URI.
+    pub uri: Option<&'a str>,
+}
+
+/// The sidebar in display order: liked songs, playlists, saved albums,
+/// followed artists. Lists that have not loaded contribute nothing.
+pub fn sidebar_items(state: &AppState) -> Vec<SideItem<'_>> {
+    let library = &state.library;
+    let mut items = vec![SideItem {
+        kind: SideKind::LikedSongs,
+        name: "Liked Songs",
+        uri: None,
+    }];
+    for (kind, list) in [
+        (SideKind::Playlist, &library.playlists),
+        (SideKind::Album, &library.albums),
+        (SideKind::Artist, &library.artists),
+    ] {
+        items.extend(list.ready().into_iter().flatten().map(|item| SideItem {
+            kind,
+            name: item.name.as_str(),
+            uri: Some(item.uri.as_str()),
+        }));
+    }
+    items
+}
+
 /// What activating an entry of the main list means.
 enum Entry {
     Media { uri: String, kind: EntityKind },
     Device { id: Option<String> },
+    Lyric { time_ms: Option<u64> },
 }
 
 fn ratio(rect: Rect, column: u16) -> f64 {
@@ -173,7 +236,7 @@ fn ratio(rect: Rect, column: u16) -> f64 {
 
 impl Ui {
     fn sidebar_len(state: &AppState) -> usize {
-        state.library.playlists.ready().map_or(0, Vec::len)
+        sidebar_items(state).len()
     }
 
     fn main_len(&self, state: &AppState) -> usize {
@@ -183,6 +246,7 @@ impl Ui {
             Tab::Search => library.search.ready().map_or(0, |r| search_items(r).len()),
             Tab::Queue => state.queue.upcoming.len(),
             Tab::Devices => library.devices.ready().map_or(0, Vec::len),
+            Tab::Lyrics => library.lyrics.ready().map_or(0, |l| l.lines.len()),
         }
     }
 
@@ -192,6 +256,7 @@ impl Ui {
             Tab::Search => self.search_sel,
             Tab::Queue => self.queue_sel,
             Tab::Devices => self.devices_sel,
+            Tab::Lyrics => self.lyrics_sel,
         }
     }
 
@@ -201,6 +266,7 @@ impl Ui {
             Tab::Search => &mut self.search_sel,
             Tab::Queue => &mut self.queue_sel,
             Tab::Devices => &mut self.devices_sel,
+            Tab::Lyrics => &mut self.lyrics_sel,
         }
     }
 
@@ -219,6 +285,9 @@ impl Ui {
         self.devices_sel = self
             .devices_sel
             .min(last(library.devices.ready().map_or(0, Vec::len)));
+        self.lyrics_sel = self
+            .lyrics_sel
+            .min(last(library.lyrics.ready().map_or(0, |l| l.lines.len())));
     }
 
     fn entry(&self, index: usize, state: &AppState) -> Option<Entry> {
@@ -241,6 +310,14 @@ impl Ui {
                 .ready()?
                 .get(index)
                 .map(|d| Entry::Device { id: d.id.clone() }),
+            Tab::Lyrics => library
+                .lyrics
+                .ready()?
+                .lines
+                .get(index)
+                .map(|line| Entry::Lyric {
+                    time_ms: line.time_ms,
+                }),
         }
     }
 
@@ -250,8 +327,11 @@ impl Ui {
             self.tab = tab;
         }
         self.focus = Focus::Main;
-        if tab == Tab::Devices {
-            out.push(AppCommand::LoadDevices);
+        match tab {
+            Tab::Devices => out.push(AppCommand::LoadDevices),
+            // From here on the core keeps the lyrics in step with the track.
+            Tab::Lyrics => out.push(AppCommand::LoadLyrics),
+            _ => {}
         }
     }
 
@@ -270,13 +350,16 @@ impl Ui {
 
     /// Enter or a double click on a playlist in the sidebar.
     fn activate_sidebar(&mut self, state: &AppState, out: &mut Vec<AppCommand>) {
-        let playlist = state
-            .library
-            .playlists
-            .ready()
-            .and_then(|p| p.get(self.sidebar_sel));
-        if let Some(playlist) = playlist {
-            self.open(playlist.uri.clone(), out);
+        let items = sidebar_items(state);
+        match items.get(self.sidebar_sel) {
+            Some(SideItem { uri: Some(uri), .. }) => self.open((*uri).to_string(), out),
+            Some(SideItem { uri: None, .. }) => {
+                out.push(AppCommand::OpenLikedSongs);
+                self.switch_tab(Tab::Library, out);
+                self.library_sel = 0;
+                self.offsets.library = 0;
+            }
+            None => {}
         }
     }
 
@@ -294,7 +377,11 @@ impl Ui {
             }) => {
                 out.push(AppCommand::TransferPlayback { device_id });
             }
-            Some(Entry::Device { id: None }) | None => {}
+            // A line of synced lyrics is a place in the song.
+            Some(Entry::Lyric {
+                time_ms: Some(position_ms),
+            }) => out.push(AppCommand::Seek { position_ms }),
+            Some(Entry::Device { id: None }) | Some(Entry::Lyric { time_ms: None }) | None => {}
         }
     }
 
@@ -367,7 +454,8 @@ impl Ui {
             KeyCode::Char('1') => self.switch_tab(Tab::Library, &mut out),
             KeyCode::Char('2') => self.switch_tab(Tab::Search, &mut out),
             KeyCode::Char('3') => self.switch_tab(Tab::Queue, &mut out),
-            KeyCode::Char('4') | KeyCode::Char('d') => self.switch_tab(Tab::Devices, &mut out),
+            KeyCode::Char('4') | KeyCode::Char('l') => self.switch_tab(Tab::Lyrics, &mut out),
+            KeyCode::Char('5') | KeyCode::Char('d') => self.switch_tab(Tab::Devices, &mut out),
             KeyCode::Backspace => {
                 let previous = self.previous_tab;
                 self.switch_tab(previous, &mut out);
@@ -385,12 +473,10 @@ impl Ui {
             },
             KeyCode::Char('p') => {
                 let uri = match self.focus {
-                    Focus::Sidebar => state
-                        .library
-                        .playlists
-                        .ready()
-                        .and_then(|p| p.get(self.sidebar_sel))
-                        .map(|p| p.uri.clone()),
+                    Focus::Sidebar => sidebar_items(state)
+                        .get(self.sidebar_sel)
+                        .and_then(|item| item.uri)
+                        .map(str::to_owned),
                     Focus::Main => match self.entry(self.main_sel(), state) {
                         Some(Entry::Media { uri, .. }) => Some(uri),
                         _ => None,
@@ -401,6 +487,12 @@ impl Ui {
                 }
             }
             KeyCode::Char('P') => self.play_open(state, &mut out),
+            KeyCode::Char('f') => {
+                if self.focus == Focus::Main && self.tab == Tab::Library {
+                    self.play_from(self.library_sel, state, &mut out);
+                }
+            }
+            KeyCode::Char('A') => self.queue_open(state, &mut out),
             KeyCode::Char('a') => {
                 if self.focus == Focus::Main {
                     self.queue_entry(self.main_sel(), state, &mut out);
@@ -427,7 +519,7 @@ impl Ui {
             KeyCode::Char('R') => out.push(if self.tab == Tab::Devices {
                 AppCommand::LoadDevices
             } else {
-                AppCommand::LoadPlaylists
+                AppCommand::LoadLibrary
             }),
             _ => {}
         }
@@ -435,9 +527,37 @@ impl Ui {
     }
 
     fn play_open(&self, state: &AppState, out: &mut Vec<AppCommand>) {
-        if let Some(collection) = state.library.collection.ready() {
+        let Some(collection) = state.library.collection.ready() else {
+            return;
+        };
+        if collection.uri == sp_core::LIKED_SONGS_URI {
+            // The liked songs are not a playable context: start at the top.
+            self.play_from(0, state, out);
+        } else {
             out.push(AppCommand::Play {
                 uri: collection.uri.clone(),
+            });
+        }
+    }
+
+    /// Plays entry ~index~ of the open collection and queues what follows it.
+    fn play_from(&self, index: usize, state: &AppState, out: &mut Vec<AppCommand>) {
+        let Some(collection) = state.library.collection.ready() else {
+            return;
+        };
+        let mut uris = collection.items.iter().skip(index).map(|i| i.uri.clone());
+        if let Some(uri) = uris.next() {
+            out.push(AppCommand::PlayThenQueue {
+                uri,
+                then: uris.collect(),
+            });
+        }
+    }
+
+    fn queue_open(&self, state: &AppState, out: &mut Vec<AppCommand>) {
+        if let Some(collection) = state.library.collection.ready() {
+            out.push(AppCommand::QueueAll {
+                uris: collection.items.iter().map(|i| i.uri.clone()).collect(),
             });
         }
     }
@@ -568,6 +688,7 @@ impl Ui {
             Hit::SidebarArea => self.focus = Focus::Sidebar,
             Hit::MainArea => self.focus = Focus::Main,
             Hit::PlayOpen => self.play_open(state, out),
+            Hit::QueueOpen => self.queue_open(state, out),
             Hit::Shuffle => out.push(AppCommand::ToggleShuffle),
             Hit::Repeat => out.push(AppCommand::CycleRepeat),
             Hit::Previous => out.push(AppCommand::Previous),
@@ -674,6 +795,21 @@ pub(crate) mod tests {
                 ..Default::default()
             })
             .collect();
+        state.library.lyrics = Load::Ready(sp_core::Lyrics {
+            track_uri: "spotify:track:c1".into(),
+            instrumental: false,
+            lines: [
+                (5_000, "first line"),
+                (10_000, "second line"),
+                (70_000, "third line"),
+            ]
+            .into_iter()
+            .map(|(at, text)| sp_core::LyricLine {
+                time_ms: Some(at),
+                text: text.into(),
+            })
+            .collect(),
+        });
         state.library.devices = Load::Ready(vec![
             ConnectDevice {
                 id: Some("dev-a".into()),
@@ -711,7 +847,7 @@ pub(crate) mod tests {
             (KeyCode::Char('-'), AppCommand::AdjustVolume { delta: -5 }),
             (KeyCode::Char('s'), AppCommand::ToggleShuffle),
             (KeyCode::Char('r'), AppCommand::CycleRepeat),
-            (KeyCode::Char('R'), AppCommand::LoadPlaylists),
+            (KeyCode::Char('R'), AppCommand::LoadLibrary),
         ] {
             assert_eq!(press(&mut ui, &state, key), vec![expected]);
         }
@@ -726,7 +862,14 @@ pub(crate) mod tests {
     fn enter_opens_containers_plays_tracks_and_transfers_to_devices() {
         let state = sample_state();
         let mut ui = Ui::default();
-        // Sidebar: the second playlist opens in the Library tab.
+        // Sidebar: the liked songs come first.
+        assert_eq!(
+            press(&mut ui, &state, KeyCode::Enter),
+            vec![AppCommand::OpenLikedSongs]
+        );
+        press(&mut ui, &state, KeyCode::Tab);
+        // The second playlist opens in the Library tab.
+        press(&mut ui, &state, KeyCode::Down);
         press(&mut ui, &state, KeyCode::Down);
         assert_eq!(
             press(&mut ui, &state, KeyCode::Enter),
@@ -756,6 +899,18 @@ pub(crate) mod tests {
                 uri: "spotify:playlist:open".into()
             }]
         );
+        // `f` plays from the selected track on; `A` queues the whole list.
+        ui.library_sel = 6;
+        assert_eq!(
+            press(&mut ui, &state, KeyCode::Char('f')),
+            vec![AppCommand::PlayThenQueue {
+                uri: "spotify:track:c6".into(),
+                then: vec!["spotify:track:c7".into()],
+            }]
+        );
+        let all = press(&mut ui, &state, KeyCode::Char('A'));
+        assert!(matches!(&all[..], [AppCommand::QueueAll { uris }] if uris.len() == 8));
+        ui.library_sel = 0;
 
         // Search tab: the album plays as a whole with `p` and opens with Enter,
         // which brings the Library tab back.
@@ -792,7 +947,7 @@ pub(crate) mod tests {
 
         // Devices tab: opening it loads the list, Enter transfers.
         assert_eq!(
-            press(&mut ui, &state, KeyCode::Char('4')),
+            press(&mut ui, &state, KeyCode::Char('5')),
             vec![AppCommand::LoadDevices]
         );
         press(&mut ui, &state, KeyCode::Down);
@@ -805,6 +960,19 @@ pub(crate) mod tests {
         assert_eq!(
             press(&mut ui, &state, KeyCode::Char('R')),
             vec![AppCommand::LoadDevices]
+        );
+
+        // Lyrics tab: opening it asks for lyrics; Enter on a timed line seeks.
+        assert_eq!(
+            press(&mut ui, &state, KeyCode::Char('4')),
+            vec![AppCommand::LoadLyrics]
+        );
+        press(&mut ui, &state, KeyCode::Down);
+        assert_eq!(
+            press(&mut ui, &state, KeyCode::Enter),
+            vec![AppCommand::Seek {
+                position_ms: 10_000
+            }]
         );
     }
 
@@ -833,7 +1001,7 @@ pub(crate) mod tests {
         // Tab moves the keys to the sidebar and back.
         press(&mut ui, &state, KeyCode::Tab);
         press(&mut ui, &state, KeyCode::Char('G'));
-        assert_eq!((ui.sidebar_sel, ui.library_sel), (1, 0));
+        assert_eq!((ui.sidebar_sel, ui.library_sel), (2, 0));
 
         // A list that shrank pulls the selection back in.
         ui.library_sel = 99;

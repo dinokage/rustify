@@ -709,6 +709,25 @@ pub struct Context {
     pub href: Option<String>,
 }
 
+/// One entry of `GET /me/tracks` (the user's liked songs).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SavedTrack {
+    /// RFC 3339 timestamp.
+    #[serde(default)]
+    pub added_at: Option<String>,
+    #[serde(default)]
+    pub track: Option<Track>,
+}
+
+/// One entry of `GET /me/albums`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SavedAlbum {
+    #[serde(default)]
+    pub added_at: Option<String>,
+    #[serde(default)]
+    pub album: Option<Album>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PlayHistory {
     #[serde(default)]

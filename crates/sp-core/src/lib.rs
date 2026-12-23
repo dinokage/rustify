@@ -26,7 +26,7 @@ pub use error::CoreError;
 pub use event::PlayerEvent;
 pub use library::{
     ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, ConnectDevice,
-    Library, Load, MediaItem, SearchResults,
+    LIKED_SONGS_URI, Library, Load, LyricLine, Lyrics, MediaItem, SearchResults,
 };
 pub use model::{
     AudioQuality, AudioQualityTier, AvailableActions, CoverImage, CoverSize, EntityKind, EntityRef,

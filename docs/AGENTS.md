@@ -5,7 +5,7 @@ Read `PRD.md` and `ARCHITECTURE.md` before proposing structural changes or addin
 ## 1. Repository & Toolchain
 
 - **Project:** `spotify-rust` — virtual Cargo workspace, `resolver = "3"`, `edition = "2024"`, MSRV `1.89`.
-- **State:** these crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-app` (wiring shared by the frontends), `sp-cli`, `sp-tui` (first cut). Do **not** scaffold the remaining planned crates (`sp-cache`, `sp-lyrics`, `sp-os`, `sp-gui`) unless explicitly asked.
+- **State:** these crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-app` (wiring shared by the frontends), `sp-cache`, `sp-lyrics`, `sp-os` (macOS media keys), `sp-cli`, `sp-tui`. Do **not** scaffold the remaining planned crate (`sp-gui`) unless explicitly asked.
 - **Playback binary:** `soloist` is installed by the user (typically `~/.local/bin/soloist`). It is not part of this repository and must never be committed or redistributed.
 
 ### Commands
@@ -34,7 +34,7 @@ The user usually has Soloist running and is listening to music.
 
 ## 2. Architectural Boundaries
 
-1. **Crate DAG:** `sp-core` ← `sp-soloist`; `sp-core` ← `sp-auth` ← `sp-api`; all four ← `sp-app` ← frontends. `sp-tui` depends on `sp-core` and `sp-app` only.
+1. **Crate DAG:** `sp-core` ← `sp-soloist`; `sp-core` ← `sp-auth` ← `sp-api`; `sp-core` ← `sp-lyrics`; `sp-core` ← `sp-os`; `sp-cache` stands alone; all but `sp-os` ← `sp-app` ← frontends. `sp-tui` depends on `sp-core` and `sp-app` only.
 2. **`sp-core` is the pure layer.** Allowed: `tokio` channels/`select!`, `serde`, `thiserror`, `tracing`, `directories`. Forbidden: `reqwest`, `tokio-tungstenite`, `keyring`, `rusqlite`, any UI crate, and any socket or file I/O.
 3. **Wire formats live with their backend:** Soloist JSON in `sp-soloist::protocol`, Web API JSON in `sp-api::models`. `sp-core` models are flattened and backend-agnostic. Never add a wire DTO to `sp-core`.
 4. **The `CoreActor` never awaits slow work.** Anything slower than a channel send (HTTP, SQLite, image decoding) runs in its own task and reports back as an event.

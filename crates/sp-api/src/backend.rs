@@ -4,7 +4,7 @@
 
 use sp_core::{
     ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, AuthState, Collection,
-    ConnectDevice, EntityKind, MediaItem, SearchResults, SpotifyUri,
+    ConnectDevice, EntityKind, LIKED_SONGS_URI, MediaItem, SearchResults, SpotifyUri,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -44,10 +44,7 @@ pub fn spawn<T: TokenSource + 'static>(client: ApiClient<T>) -> ApiBackend {
             let client = client.clone();
             let outbox = outbox.clone();
             tokio::spawn(async move {
-                let result = serve(&client, request.kind).await.map_err(|error| {
-                    tracing::debug!(%error, id = request.id, "web api request failed");
-                    failure(&error)
-                });
+                let result = serve(&client, request.kind).await;
                 let _ = outbox
                     .send(ApiResponse {
                         id: request.id,
@@ -64,7 +61,19 @@ pub fn spawn<T: TokenSource + 'static>(client: ApiClient<T>) -> ApiBackend {
     }
 }
 
-async fn serve<T: TokenSource>(
+/// Answers one request. Public so that a frontend's wiring can put a cache or
+/// another data source in front of the Web API.
+pub async fn serve<T: TokenSource>(
+    client: &ApiClient<T>,
+    kind: ApiRequestKind,
+) -> Result<ApiData, ApiFailure> {
+    fetch(client, kind).await.map_err(|error| {
+        tracing::debug!(%error, "web api request failed");
+        failure(&error)
+    })
+}
+
+async fn fetch<T: TokenSource>(
     client: &ApiClient<T>,
     kind: ApiRequestKind,
 ) -> Result<ApiData, ApiError> {
@@ -92,6 +101,54 @@ async fn serve<T: TokenSource>(
             }
             Ok(ApiData::Playlists(playlists))
         }
+        ApiRequestKind::SavedAlbums => {
+            let mut albums = Vec::new();
+            let mut offset = Some(0);
+            while let Some(at) = offset
+                && albums.len() < MAX_PLAYLISTS
+            {
+                let page = client.saved_albums(PAGE, at).await?;
+                offset = page.next_offset();
+                albums.extend(
+                    page.items
+                        .iter()
+                        .filter_map(|saved| album_item(saved.album.as_ref()?)),
+                );
+            }
+            Ok(ApiData::SavedAlbums(albums))
+        }
+        ApiRequestKind::FollowedArtists => {
+            let mut artists = Vec::new();
+            let mut after: Option<String> = None;
+            loop {
+                let page = client.followed_artists(PAGE, after.as_deref()).await?;
+                artists.extend(page.items.iter().filter_map(artist_item));
+                after = page.after().map(str::to_owned);
+                if after.is_none() || artists.len() >= MAX_PLAYLISTS {
+                    break;
+                }
+            }
+            Ok(ApiData::FollowedArtists(artists))
+        }
+        ApiRequestKind::LikedSongs { offset } => {
+            let page = client.saved_tracks(PAGE, offset).await?;
+            Ok(ApiData::Collection(Collection {
+                uri: LIKED_SONGS_URI.to_string(),
+                kind: EntityKind::Playlist,
+                name: "Liked Songs".to_string(),
+                total: page.total,
+                next_offset: page.next_offset(),
+                items: page
+                    .items
+                    .iter()
+                    .filter_map(|saved| track_item(saved.track.as_ref()?))
+                    .collect(),
+                ..Collection::default()
+            }))
+        }
+        ApiRequestKind::Lyrics { .. } => Err(ApiError::InvalidRequest(
+            "lyrics do not come from the Web API".into(),
+        )),
         ApiRequestKind::Devices => devices(client).await,
         ApiRequestKind::Transfer { device_id, play } => {
             client.transfer_playback(&device_id, play).await?;

@@ -63,6 +63,24 @@ pub enum AppCommand {
     },
     /// Fetch the next page of the open collection, if there is one.
     LoadMoreCollection,
+    /// Fetch the user's playlists, saved albums and followed artists.
+    LoadLibrary,
+    /// Open the user's liked songs as the collection.
+    OpenLikedSongs,
+    /// Play `uri`, then queue `then` behind it (at most 50 tracks). Soloist
+    /// cannot start a playlist at a given track, so this is how a track is
+    /// played "from here".
+    PlayThenQueue {
+        uri: String,
+        then: Vec<String>,
+    },
+    /// Append several tracks to the queue (at most 100).
+    QueueAll {
+        uris: Vec<String>,
+    },
+    /// Fetch lyrics for the playing track, and keep doing so as the track
+    /// changes. The track's title and artist are sent to the lyrics service.
+    LoadLyrics,
     /// Fetch the account's Connect devices.
     LoadDevices,
     /// Move playback to the device with this id, keeping the play state.

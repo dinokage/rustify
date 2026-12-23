@@ -63,6 +63,10 @@ pub async fn login(config: &Config, no_browser: bool) -> Result<()> {
 
 pub async fn logout(config: &Config) -> Result<()> {
     auth_manager(config)?.logout().await?;
+    // What was cached belongs to the account that just logged out.
+    if let Err(error) = sp_app::clear_cache() {
+        tracing::warn!(%error, "could not clear the cache");
+    }
     println!("Logged out; stored credentials removed.");
     Ok(())
 }

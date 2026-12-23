@@ -11,7 +11,7 @@ use sp_core::{
     SoloistStatus,
 };
 
-use crate::ui::{Focus, Hit, Mode, Region, Tab, Ui};
+use crate::ui::{Focus, Hit, Mode, Region, SideKind, Tab, Ui, sidebar_items};
 
 const BG: Color = Color::Rgb(11, 12, 14);
 const FG: Color = Color::Rgb(231, 233, 237);
@@ -32,7 +32,7 @@ const VOLUME_CELLS: u16 = 10;
 const EXPIRY_WARNING_DAYS: u32 = 14;
 
 const HELP: &[(&str, &str)] = &[
-    ("1 2 3 4", "Library, Search, Queue, Devices"),
+    ("1 2 3 4 5", "Library, Search, Queue, Lyrics, Devices"),
     ("Tab", "switch between the playlists and the main list"),
     ("j k / arrows", "move      g G PgUp PgDn  jump"),
     ("Enter", "open a playlist, album or artist; play a track"),
@@ -41,7 +41,8 @@ const HELP: &[(&str, &str)] = &[
         "play the selected item (a playlist or album as a whole)",
     ),
     ("P", "play the open playlist or album from the start"),
-    ("a", "add the selected track to the queue"),
+    ("f", "play from the selected track on (queues the rest)"),
+    ("a", "add the selected track to the queue      A  queue all"),
     ("/", "search      Backspace  previous tab"),
     ("Space", "play / pause      n b  next / previous"),
     ("Left Right", "seek 5 s      + -  volume"),
@@ -484,40 +485,90 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
         rect: area,
         hit: Hit::SidebarArea,
     });
-    cell(
-        frame,
-        area.x + 2,
-        area.y,
-        area.width - 2,
-        "PLAYLISTS",
-        fg(DIM),
-        false,
-    );
-    let list = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
-    let playlists = &state.library.playlists;
-    if load_note(frame, list, playlists, "No playlists loaded.") {
-        return;
-    }
-    let Some(items) = playlists.ready() else {
-        return;
-    };
-    let open = state.library.collection.ready().map(|c| c.uri.as_str());
-    let entries: Vec<Entry> = items
-        .iter()
-        .enumerate()
-        .map(|(index, playlist)| {
-            let is_open = open == Some(playlist.uri.as_str());
-            Entry {
-                index: Some(index),
-                marker: if is_open { "●".into() } else { " ".into() },
-                title: clean(&playlist.name),
-                sub: String::new(),
-                album: String::new(),
-                time: String::new(),
-                lit: false,
+    // The playing track's cover sits at the bottom of the sidebar when there
+    // is room for it and the list.
+    let area = match &ui.cover {
+        Some(cover)
+            if area.height >= crate::cover::ROWS + 14
+                && area.width >= crate::cover::COLUMNS + 4 =>
+        {
+            let top = area.bottom() - crate::cover::ROWS - 1;
+            for (row, cells) in cover.rows.iter().enumerate() {
+                let spans: Vec<Span> = cells
+                    .iter()
+                    .map(|(upper, lower)| {
+                        Span::styled(
+                            "▀",
+                            Style::new()
+                                .fg(Color::Rgb(upper[0], upper[1], upper[2]))
+                                .bg(Color::Rgb(lower[0], lower[1], lower[2])),
+                        )
+                    })
+                    .collect();
+                let y = top + u16::try_from(row).unwrap_or(0);
+                frame.render_widget(
+                    Paragraph::new(Line::from(spans)),
+                    Rect::new(area.x + 3, y, crate::cover::COLUMNS, 1),
+                );
             }
-        })
-        .collect();
+            Rect::new(
+                area.x,
+                area.y,
+                area.width,
+                area.height - crate::cover::ROWS - 2,
+            )
+        }
+        _ => area,
+    };
+    let library = &state.library;
+    let open = library.collection.ready().map(|c| c.uri.as_str());
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut section = None;
+    for (index, item) in sidebar_items(state).iter().enumerate() {
+        if section != Some(item.kind) {
+            section = Some(item.kind);
+            if !entries.is_empty() {
+                entries.push(Entry::heading(""));
+            }
+            entries.push(Entry::heading(match item.kind {
+                SideKind::LikedSongs => "LIBRARY",
+                SideKind::Playlist => "PLAYLISTS",
+                SideKind::Album => "ALBUMS",
+                SideKind::Artist => "ARTISTS",
+            }));
+        }
+        let is_open = match item.uri {
+            Some(uri) => open == Some(uri),
+            None => open == Some(sp_core::LIKED_SONGS_URI),
+        };
+        entries.push(Entry {
+            index: Some(index),
+            marker: if is_open { "●".into() } else { " ".into() },
+            title: clean(item.name),
+            sub: String::new(),
+            album: String::new(),
+            time: String::new(),
+            lit: false,
+        });
+    }
+    // Say why the playlists are missing instead of leaving them out silently.
+    let status = match &library.playlists {
+        Load::Loading => Some(("Loading your library…".to_string(), DIM)),
+        Load::Failed(reason) => Some((reason.clone(), ERROR)),
+        Load::Idle | Load::Ready(_) => None,
+    };
+    let list = match status {
+        Some((text, color)) if area.height > 8 => {
+            note(
+                frame,
+                Rect::new(area.x, area.bottom() - 4, area.width, 4),
+                &text,
+                color,
+            );
+            Rect::new(area.x, area.y, area.width, area.height - 5)
+        }
+        _ => area,
+    };
     let look = ListLook {
         two_line: false,
         focused: ui.focus == Focus::Sidebar,
@@ -561,7 +612,7 @@ fn collection_meta(collection: &Collection) -> String {
 }
 
 /// The main pane: one header row, one empty row, then the tab's list.
-fn draw_main(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
+fn draw_main(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState, now_ms: u64) {
     if area.height < 3 || area.width < 10 {
         return;
     }
@@ -611,6 +662,14 @@ fn draw_main(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
                 Style::new().fg(shuffle).bg(RULE),
                 Hit::Shuffle,
             );
+            if header.width >= 90 {
+                buttons.text("  ", fg(DIM));
+                buttons.button(
+                    " + Queue all ",
+                    Style::new().fg(FG).bg(RULE),
+                    Hit::QueueOpen,
+                );
+            }
             buttons.text("  ", fg(DIM));
             let left = buttons.render_right(frame, header, &mut ui.regions);
             title.text(clean(&collection.name), bold(FG));
@@ -743,6 +802,76 @@ fn draw_main(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
                 &look,
                 &mut ui.regions,
             );
+        }
+        Tab::Lyrics => {
+            title.text("Lyrics", bold(FG));
+            let lyrics = library.lyrics.ready();
+            let meta = match lyrics {
+                Some(lyrics) if lyrics.is_synced() => {
+                    "   follows the music · double-click a line to jump there"
+                }
+                Some(lyrics) if !lyrics.lines.is_empty() => {
+                    "   not timed for this track · scroll with j k or the wheel"
+                }
+                _ => "   from lrclib.net",
+            };
+            title.text(meta, fg(DIM));
+            title.render(frame, header, &mut ui.regions);
+            if state.playback.track.is_none() {
+                note(frame, list, "Nothing is playing.", DIM);
+                return;
+            }
+            if load_note(frame, list, &library.lyrics, "Loading…") {
+                return;
+            }
+            let Some(lyrics) = lyrics else {
+                return;
+            };
+            if lyrics.lines.is_empty() {
+                let text = if lyrics.instrumental {
+                    "This track is instrumental."
+                } else {
+                    "No lyrics were found for this track."
+                };
+                note(frame, list, text, DIM);
+                return;
+            }
+            let current = lyrics.current_line(state.progress_ms(now_ms));
+            // Synced lyrics keep the line being sung a third of the way down;
+            // plain ones scroll by hand.
+            let top = if lyrics.is_synced() {
+                current
+                    .unwrap_or(0)
+                    .saturating_sub(usize::from(list.height / 3))
+            } else {
+                ui.lyrics_sel
+            };
+            for (row, (index, line)) in lyrics.lines.iter().enumerate().skip(top).enumerate() {
+                let Ok(row) = u16::try_from(row) else { break };
+                if row >= list.height {
+                    break;
+                }
+                let style = match current {
+                    Some(now) if index == now => bold(ACCENT),
+                    Some(now) if index < now => fg(DIM),
+                    _ if lyrics.is_synced() => fg(SOFT),
+                    _ => fg(FG),
+                };
+                let y = list.y + row;
+                cell(
+                    frame,
+                    list.x + 4,
+                    y,
+                    list.width.saturating_sub(5),
+                    &clean(&line.text),
+                    style,
+                    false,
+                );
+                ui.regions.push(Region {
+                    rect: Rect::new(list.x, y, list.width, 1),
+                    hit: Hit::Row(index),
+                });
+            }
         }
         Tab::Devices => {
             title.text("Devices", bold(FG));
@@ -1052,11 +1181,11 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui, state: &AppState, now_ms: u64) {
             Paragraph::new(vec![Line::from("│"); usize::from(divider.height)]).style(fg(RULE)),
             divider,
         );
-        draw_main(frame, main, ui, state);
+        draw_main(frame, main, ui, state, now_ms);
     } else if ui.focus == Focus::Sidebar {
         draw_sidebar(frame, body, ui, state);
     } else {
-        draw_main(frame, body, ui, state);
+        draw_main(frame, body, ui, state, now_ms);
     }
 
     rule(frame, bottom_rule);
@@ -1197,6 +1326,19 @@ mod tests {
         }
         ui.tab = Tab::Queue;
         assert!(screen(&mut ui, &state, 120, 30).contains("queued 1"));
+        ui.tab = Tab::Lyrics;
+        // Nothing playing: no lyrics to show for anything.
+        assert!(screen(&mut ui, &state, 120, 30).contains("Nothing is playing"));
+        // At 1:03 the second line is being sung; the third is still ahead.
+        let text = screen(&mut ui, &playing(state.clone()), 120, 30);
+        for expected in [
+            "follows the music",
+            "first line",
+            "second line",
+            "third line",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
         ui.tab = Tab::Devices;
         let text = screen(&mut ui, &state, 120, 30);
         for expected in ["Kitchen", "Speaker", "playing here", "vol 40"] {
@@ -1210,7 +1352,7 @@ mod tests {
         let text = screen(&mut ui, &state, 120, 30);
         for expected in [
             "boom happened",
-            "Loading…",
+            "Loading your library…",
             "engine said no",
             "Nothing playing",
         ] {
@@ -1313,10 +1455,10 @@ mod tests {
         );
 
         // A double click on a playlist in the sidebar opens it.
-        assert!(click(&mut ui, &state, Hit::Sidebar(1), 20_000).is_empty());
+        assert!(click(&mut ui, &state, Hit::Sidebar(2), 20_000).is_empty());
         assert_eq!(ui.focus, Focus::Sidebar);
         assert_eq!(
-            click(&mut ui, &state, Hit::Sidebar(1), 20_100),
+            click(&mut ui, &state, Hit::Sidebar(2), 20_100),
             vec![AppCommand::OpenCollection {
                 uri: "spotify:playlist:p2".into()
             }]
@@ -1439,7 +1581,8 @@ mod tests {
             side.x + 1,
             side.bottom() - 1,
         );
-        assert_eq!(ui.sidebar_sel, 1);
+        // Liked songs and two playlists: three rows down stops at the last.
+        assert_eq!(ui.sidebar_sel, 2);
         press_at(
             &mut ui,
             &state,
@@ -1448,6 +1591,30 @@ mod tests {
             side.bottom() - 1,
         );
         assert_eq!(ui.sidebar_sel, 0);
+    }
+
+    #[test]
+    fn the_cover_is_drawn_under_the_library_when_there_is_room() {
+        let state = sample_state();
+        let rows = vec![
+            vec![([200, 0, 0], [0, 0, 200]); usize::from(crate::cover::COLUMNS)];
+            usize::from(crate::cover::ROWS)
+        ];
+        let mut ui = Ui {
+            cover: Some(crate::ui::Cover {
+                url: "u".into(),
+                rows,
+            }),
+            ..Ui::default()
+        };
+        let tall = screen(&mut ui, &state, 120, 40);
+        assert_eq!(
+            tall.matches('▀').count(),
+            usize::from(crate::cover::COLUMNS * crate::cover::ROWS)
+        );
+        assert!(tall.contains("playlist p2"));
+        // Too short: the list keeps the space.
+        assert_eq!(screen(&mut ui, &state, 120, 24).matches('▀').count(), 0);
     }
 
     #[test]

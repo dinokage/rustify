@@ -67,6 +67,16 @@ pub fn volume_file() -> Result<PathBuf, CoreError> {
 }
 
 /// `<data_dir>/quota_cooldown` — Web API lockout deadline shared by all frontends.
+/// Directory of downloaded cover images.
+pub fn covers_dir() -> Result<PathBuf, CoreError> {
+    Ok(data_dir()?.join("covers"))
+}
+
+/// SQLite cache shared by the frontends.
+pub fn cache_file() -> Result<PathBuf, CoreError> {
+    Ok(data_dir()?.join("cache.sqlite"))
+}
+
 pub fn quota_cooldown_file() -> Result<PathBuf, CoreError> {
     Ok(data_dir()?.join("quota_cooldown"))
 }

@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::model::EntityKind;
 use crate::state::AuthState;
 
+/// `Collection::uri` of the user's liked songs, which have no Spotify URI of
+/// their own.
+pub const LIKED_SONGS_URI: &str = "spotify:collection:tracks";
+
 /// One row a frontend can list: a track, album, artist or playlist.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MediaItem {
@@ -33,6 +37,34 @@ pub struct ConnectDevice {
     pub kind: String,
     pub is_active: bool,
     pub volume: Option<u8>,
+}
+
+/// One line of lyrics; `time_ms` is when it starts, for synced lyrics.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub time_ms: Option<u64>,
+    pub text: String,
+}
+
+/// Lyrics of one track. No lines means none were found.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Lyrics {
+    pub track_uri: String,
+    pub instrumental: bool,
+    pub lines: Vec<LyricLine>,
+}
+
+impl Lyrics {
+    pub fn is_synced(&self) -> bool {
+        self.lines.iter().any(|line| line.time_ms.is_some())
+    }
+
+    /// Index of the line being sung at `position_ms`, for synced lyrics.
+    pub fn current_line(&self, position_ms: u64) -> Option<usize> {
+        self.lines
+            .iter()
+            .rposition(|line| line.time_ms.is_some_and(|at| at <= position_ms))
+    }
 }
 
 /// State of something that is fetched on demand.
@@ -100,10 +132,16 @@ pub struct Library {
     pub search: Load<SearchResults>,
     /// The user's playlists.
     pub playlists: Load<Vec<MediaItem>>,
+    /// The user's saved albums.
+    pub albums: Load<Vec<MediaItem>>,
+    /// The artists the user follows.
+    pub artists: Load<Vec<MediaItem>>,
     /// The playlist, album or artist that is open.
     pub collection: Load<Collection>,
     /// The account's Connect devices.
     pub devices: Load<Vec<ConnectDevice>>,
+    /// Lyrics of the playing track, once a frontend has asked for them.
+    pub lyrics: Load<Lyrics>,
     /// While the Web API quota is exhausted: when it may be used again (Unix
     /// ms). Playback is unaffected.
     pub quota_until_ms: Option<u64>,
@@ -123,6 +161,12 @@ pub enum ApiRequestKind {
         query: String,
     },
     Playlists,
+    SavedAlbums,
+    FollowedArtists,
+    /// One page of the user's liked songs.
+    LikedSongs {
+        offset: u32,
+    },
     /// Canonical URI of a playlist, album or artist. `offset` 0 asks for the
     /// header and the first page, anything else for that page alone.
     Collection {
@@ -130,6 +174,14 @@ pub enum ApiRequestKind {
         offset: u32,
     },
     Devices,
+    /// Lyrics of a track, looked up by what it is called.
+    Lyrics {
+        track_uri: String,
+        name: String,
+        artist: String,
+        album: Option<String>,
+        duration_ms: Option<u64>,
+    },
     /// Move playback to a device; answered with the refreshed device list.
     Transfer {
         device_id: String,
@@ -143,13 +195,19 @@ pub struct ApiResponse {
     pub result: Result<ApiData, ApiFailure>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApiData {
     Search(SearchResults),
     Playlists(Vec<MediaItem>),
+    SavedAlbums(Vec<MediaItem>),
+    FollowedArtists(Vec<MediaItem>),
+    /// An answer from a local cache; the fresh one follows under the same
+    /// request id.
+    Cached(Box<ApiData>),
     /// For a page past the first only `items` and `next_offset` are used.
     Collection(Collection),
     Devices(Vec<ConnectDevice>),
+    Lyrics(Lyrics),
 }
 
 /// Why a request failed, already worded for the user.

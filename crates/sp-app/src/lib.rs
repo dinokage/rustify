@@ -3,10 +3,15 @@
 //! Web API client, and a running core wired to the Soloist and Web API
 //! backends. Frontends call [`start`] and keep the [`CoreHandle`].
 
+pub mod backend;
+pub mod covers;
 pub mod dotenv;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use sp_cache::Cache;
+use sp_lyrics::LyricsClient;
 
 use sp_api::{ApiClient, ApiError};
 use sp_auth::{AuthConfig, AuthError, AuthManager};
@@ -102,6 +107,31 @@ fn with_cooldown(client: ApiClient<AuthManager>) -> ApiClient<AuthManager> {
     }
 }
 
+/// Opens the shared cache; a frontend works without one, only slower.
+fn open_cache() -> Option<Arc<Cache>> {
+    let path = sp_core::config::cache_file().ok()?;
+    match Cache::open(&path) {
+        Ok(cache) => Some(Arc::new(cache)),
+        Err(error) => {
+            tracing::warn!(%error, "the cache is unavailable");
+            None
+        }
+    }
+}
+
+/// The cover image store, keeping images under the data directory.
+pub fn covers() -> Option<covers::Covers> {
+    covers::Covers::new(sp_core::config::covers_dir().ok()).ok()
+}
+
+/// Forgets everything cached for the logged-in account.
+pub fn clear_cache() -> Result<(), sp_cache::CacheError> {
+    match sp_core::config::cache_file() {
+        Ok(path) if path.exists() => Cache::open(&path)?.clear(),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StartOptions {
     /// Start Soloist when no running daemon is discovered. A daemon started
@@ -122,7 +152,8 @@ pub struct App {
     pub core: CoreHandle,
     pub state: watch::Receiver<Arc<AppState>>,
     pub raw_frames: Option<mpsc::Receiver<String>>,
-    /// Why the Web API backend was not connected although it was asked for.
+    /// Why the Web API is unusable although it was asked for; the cache and
+    /// lyrics still work.
     pub web_api_error: Option<String>,
 }
 
@@ -149,16 +180,12 @@ pub fn start(config: &Config, options: StartOptions) -> App {
     let (mut actor, core) = CoreActor::new(soloist.events, soloist.commands);
     let mut web_api_error = None;
     if options.web_api {
-        match auth_manager(config) {
-            Ok(auth) => match ApiClient::new(auth) {
-                Ok(client) => {
-                    let backend = sp_api::backend::spawn(with_cooldown(client));
-                    actor = actor.with_api(backend.requests, backend.responses);
-                }
-                Err(error) => web_api_error = Some(error.to_string()),
-            },
-            Err(error) => web_api_error = Some(error.to_string()),
+        let client = api_client(config).map_err(|error| error.to_string());
+        if let Err(error) = &client {
+            web_api_error = Some(error.clone());
         }
+        let backend = backend::spawn(client, open_cache(), LyricsClient::new().ok());
+        actor = actor.with_api(backend.requests, backend.responses);
     }
     tokio::spawn(actor.run());
     let state = core.subscribe();

@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 use crate::command::{AppCommand, PlayerCommand};
 use crate::config::now_unix_ms;
 use crate::event::PlayerEvent;
-use crate::library::{ApiData, ApiRequest, ApiRequestKind, ApiResponse, Load};
+use crate::library::{ApiData, ApiRequest, ApiRequestKind, ApiResponse, LIKED_SONGS_URI, Load};
 use crate::model::EntityKind;
 use crate::state::{AppState, AuthState, SoloistStatus};
 use crate::uri::SpotifyUri;
@@ -69,9 +69,14 @@ pub struct CoreActor {
 struct Pending {
     search: Option<u64>,
     playlists: Option<u64>,
+    albums: Option<u64>,
+    artists: Option<u64>,
     collection: Option<u64>,
     collection_page: Option<u64>,
     devices: Option<u64>,
+    lyrics: Option<u64>,
+    /// Track the lyrics were last asked for; `None` until a frontend asks.
+    lyrics_for: Option<String>,
 }
 
 async fn next_response(responses: &mut Option<mpsc::Receiver<ApiResponse>>) -> Option<ApiResponse> {
@@ -183,6 +188,7 @@ impl CoreActor {
             _ => None,
         };
         self.state.apply(event);
+        self.refresh_lyrics();
         if let Some(command) = follow_up {
             self.dispatch(command).await;
         }
@@ -194,6 +200,26 @@ impl CoreActor {
             AppCommand::LoadPlaylists => return self.load_playlists(),
             AppCommand::OpenCollection { uri } => return self.open_collection(&uri),
             AppCommand::LoadMoreCollection => return self.load_more_collection(),
+            AppCommand::LoadLibrary => {
+                self.load_playlists();
+                self.load_albums();
+                return self.load_artists();
+            }
+            AppCommand::OpenLikedSongs => return self.open_liked_songs(),
+            AppCommand::LoadLyrics => {
+                self.pending.lyrics_for = Some(String::new());
+                return self.refresh_lyrics();
+            }
+            AppCommand::PlayThenQueue { uri, then } => {
+                let before = self.state.last_error.clone();
+                Box::pin(self.handle_command(AppCommand::Play { uri })).await;
+                // Queue the rest only if the play itself was accepted.
+                if self.state.last_error == before {
+                    self.queue_all(then, PLAY_THEN_QUEUE_MAX).await;
+                }
+                return;
+            }
+            AppCommand::QueueAll { uris } => return self.queue_all(uris, QUEUE_ALL_MAX).await,
             AppCommand::LoadDevices => return self.devices(ApiRequestKind::Devices),
             AppCommand::TransferPlayback { device_id } => {
                 return self.devices(ApiRequestKind::Transfer {
@@ -301,11 +327,19 @@ impl CoreActor {
             | AppCommand::OpenCollection { .. }
             | AppCommand::LoadMoreCollection
             | AppCommand::LoadDevices
+            | AppCommand::LoadLibrary
+            | AppCommand::OpenLikedSongs
+            | AppCommand::LoadLyrics
+            | AppCommand::PlayThenQueue { .. }
+            | AppCommand::QueueAll { .. }
             | AppCommand::TransferPlayback { .. } => return Ok(None),
         }))
     }
 }
 
+/// How many tracks `PlayThenQueue` queues behind the one it plays.
+const PLAY_THEN_QUEUE_MAX: usize = 50;
+const QUEUE_ALL_MAX: usize = 100;
 const NO_API: &str = "the Web API is not available";
 
 // Web API intents. Nothing here waits: a request is queued for the backend
@@ -360,6 +394,100 @@ impl CoreActor {
         }
     }
 
+    /// Queues the track URIs among `uris`, up to `max`; anything else is skipped.
+    async fn queue_all(&mut self, uris: Vec<String>, max: usize) {
+        let tracks = uris
+            .iter()
+            .filter_map(|uri| uri.parse::<SpotifyUri>().ok())
+            .filter(SpotifyUri::is_track)
+            .take(max);
+        for uri in tracks {
+            self.dispatch(PlayerCommand::AddToQueue {
+                uri: uri.to_string(),
+            })
+            .await;
+        }
+    }
+
+    fn load_albums(&mut self) {
+        match self.request(ApiRequestKind::SavedAlbums) {
+            Ok(id) => {
+                self.pending.albums = Some(id);
+                if self.state.library.albums.ready().is_none() {
+                    self.state.library.albums = Load::Loading;
+                }
+            }
+            Err(message) => self.state.library.albums = Load::Failed(message),
+        }
+    }
+
+    fn load_artists(&mut self) {
+        match self.request(ApiRequestKind::FollowedArtists) {
+            Ok(id) => {
+                self.pending.artists = Some(id);
+                if self.state.library.artists.ready().is_none() {
+                    self.state.library.artists = Load::Loading;
+                }
+            }
+            Err(message) => self.state.library.artists = Load::Failed(message),
+        }
+    }
+
+    fn open_liked_songs(&mut self) {
+        self.pending.collection_page = None;
+        self.state.library.collection = match self.request(ApiRequestKind::LikedSongs { offset: 0 })
+        {
+            Ok(id) => {
+                self.pending.collection = Some(id);
+                Load::Loading
+            }
+            Err(message) => {
+                self.pending.collection = None;
+                Load::Failed(message)
+            }
+        };
+    }
+
+    /// Asks for the playing track's lyrics if a frontend wants lyrics and the
+    /// ones we have (or are waiting for) belong to another track.
+    fn refresh_lyrics(&mut self) {
+        let Some(asked_for) = &self.pending.lyrics_for else {
+            return;
+        };
+        let Some(track) = &self.state.playback.track else {
+            return;
+        };
+        if *asked_for == track.uri {
+            return;
+        }
+        let Some(name) = track.name.clone() else {
+            return;
+        };
+        let kind = ApiRequestKind::Lyrics {
+            track_uri: track.uri.clone(),
+            name,
+            // The first artist alone matches better than the whole list.
+            artist: track
+                .artists
+                .iter()
+                .find_map(|a| a.name.clone())
+                .unwrap_or_default(),
+            album: track.album.as_ref().and_then(|a| a.name.clone()),
+            duration_ms: track.duration_ms,
+        };
+        self.pending.lyrics_for = Some(track.uri.clone());
+        match self.request(kind) {
+            Ok(id) => {
+                self.pending.lyrics = Some(id);
+                self.state.library.lyrics = Load::Loading;
+            }
+            Err(message) => {
+                self.pending.lyrics = None;
+                self.state.library.lyrics = Load::Failed(message);
+            }
+        }
+    }
+
     /// Both device requests are answered with the device list.
     fn devices(&mut self, kind: ApiRequestKind) {
         match self.request(kind) {
@@ -408,8 +536,15 @@ impl CoreActor {
         let (Some(offset), false) = (collection.next_offset, collection.loading_more) else {
             return;
         };
-        let uri = collection.uri.clone();
-        match self.request(ApiRequestKind::Collection { uri, offset }) {
+        let kind = if collection.uri == LIKED_SONGS_URI {
+            ApiRequestKind::LikedSongs { offset }
+        } else {
+            ApiRequestKind::Collection {
+                uri: collection.uri.clone(),
+                offset,
+            }
+        };
+        match self.request(kind) {
             Ok(id) => {
                 self.pending.collection_page = Some(id);
                 if let Load::Ready(collection) = &mut self.state.library.collection {
@@ -422,7 +557,15 @@ impl CoreActor {
 
     fn handle_response(&mut self, response: ApiResponse) {
         let ApiResponse { id, result } = response;
+        // A cached answer is shown at once and the request stays open for
+        // the fresh one.
+        let (result, cached) = match result {
+            Ok(ApiData::Cached(data)) => (Ok(*data), true),
+            other => (other, false),
+        };
         match &result {
+            // Lyrics come from elsewhere and say nothing about the session.
+            Ok(ApiData::Lyrics(_)) => {}
             Ok(_) => {
                 self.state.library.quota_until_ms = None;
                 if !matches!(self.state.auth, AuthState::LoggedIn { .. }) {
@@ -443,21 +586,52 @@ impl CoreActor {
         }
         let library = &mut self.state.library;
         if self.pending.search == Some(id) {
-            self.pending.search = None;
+            if !cached {
+                self.pending.search = None;
+            }
             library.search = match result {
                 Ok(ApiData::Search(results)) => Load::Ready(results),
                 Ok(_) => Load::Failed(MISMATCH.to_string()),
                 Err(failure) => Load::Failed(failure.message),
             };
         } else if self.pending.playlists == Some(id) {
-            self.pending.playlists = None;
+            if !cached {
+                self.pending.playlists = None;
+            }
             library.playlists = match result {
                 Ok(ApiData::Playlists(playlists)) => Load::Ready(playlists),
                 Ok(_) => Load::Failed(MISMATCH.to_string()),
                 Err(failure) => Load::Failed(failure.message),
             };
+        } else if self.pending.albums == Some(id) {
+            if !cached {
+                self.pending.albums = None;
+            }
+            library.albums = match result {
+                Ok(ApiData::SavedAlbums(albums)) => Load::Ready(albums),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.artists == Some(id) {
+            if !cached {
+                self.pending.artists = None;
+            }
+            library.artists = match result {
+                Ok(ApiData::FollowedArtists(artists)) => Load::Ready(artists),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.lyrics == Some(id) {
+            self.pending.lyrics = None;
+            library.lyrics = match result {
+                Ok(ApiData::Lyrics(lyrics)) => Load::Ready(lyrics),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
         } else if self.pending.devices == Some(id) {
-            self.pending.devices = None;
+            if !cached {
+                self.pending.devices = None;
+            }
             match result {
                 Ok(ApiData::Devices(devices)) => library.devices = Load::Ready(devices),
                 Ok(_) => library.devices = Load::Failed(MISMATCH.to_string()),
@@ -469,7 +643,9 @@ impl CoreActor {
                 Err(failure) => library.devices = Load::Failed(failure.message),
             }
         } else if self.pending.collection == Some(id) {
-            self.pending.collection = None;
+            if !cached {
+                self.pending.collection = None;
+            }
             library.collection = match result {
                 Ok(ApiData::Collection(mut collection)) => {
                     collection.loading_more = false;
@@ -1087,6 +1263,125 @@ mod tests {
         let state = h.wait_for(|s| s.last_error.is_some()).await;
         assert_eq!(state.last_error.as_deref(), Some("offline"));
         assert!(state.library.devices.ready().is_some());
+    }
+
+    #[tokio::test]
+    async fn play_then_queue_plays_first_and_queues_only_tracks() {
+        let mut h = spawn();
+        h.handle
+            .send(AppCommand::PlayThenQueue {
+                uri: "spotify:track:6rqhFgbbKwnb9MLmUQDhG6".into(),
+                then: vec![
+                    "spotify:track:4uLU6hMCjMI75M1A2tKUQC".into(),
+                    "spotify:episode:512ojhOuo1ktJprKbVcKyQ".into(),
+                    "not a uri".into(),
+                    "spotify:track:1301WleyT98MSxVHPZCA6M".into(),
+                ],
+            })
+            .await;
+        assert_eq!(
+            h.next_player_command().await,
+            PlayerCommand::Play {
+                uri: "spotify:track:6rqhFgbbKwnb9MLmUQDhG6".into()
+            }
+        );
+        for id in ["4uLU6hMCjMI75M1A2tKUQC", "1301WleyT98MSxVHPZCA6M"] {
+            assert_eq!(
+                h.next_player_command().await,
+                PlayerCommand::AddToQueue {
+                    uri: format!("spotify:track:{id}")
+                }
+            );
+        }
+        // A play that is rejected queues nothing.
+        h.handle
+            .send(AppCommand::PlayThenQueue {
+                uri: "nonsense".into(),
+                then: vec!["spotify:track:4uLU6hMCjMI75M1A2tKUQC".into()],
+            })
+            .await;
+        h.wait_for(|s| s.last_error.is_some()).await;
+        h.handle.send(AppCommand::Pause).await;
+        assert_eq!(h.next_player_command().await, PlayerCommand::Pause);
+    }
+
+    #[tokio::test]
+    async fn a_cached_answer_is_shown_and_then_replaced_by_the_fresh_one() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        h.handle.send(AppCommand::LoadLibrary).await;
+        let playlists = next_request(&mut requests).await;
+        assert_eq!(playlists.kind, ApiRequestKind::Playlists);
+        assert_eq!(
+            next_request(&mut requests).await.kind,
+            ApiRequestKind::SavedAlbums
+        );
+        assert_eq!(
+            next_request(&mut requests).await.kind,
+            ApiRequestKind::FollowedArtists
+        );
+        let answer = |uri: &str, cached: bool| {
+            let data = ApiData::Playlists(vec![item(uri)]);
+            ApiResponse {
+                id: playlists.id,
+                result: Ok(if cached {
+                    ApiData::Cached(Box::new(data))
+                } else {
+                    data
+                }),
+            }
+        };
+        responses
+            .send(answer("spotify:playlist:old", true))
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.library.playlists.ready().is_some()).await;
+        assert_eq!(
+            state.library.playlists.ready().unwrap()[0].uri,
+            "spotify:playlist:old"
+        );
+        responses
+            .send(answer("spotify:playlist:new", false))
+            .await
+            .unwrap();
+        h.wait_for(|s| {
+            s.library
+                .playlists
+                .ready()
+                .is_some_and(|p| p[0].uri == "spotify:playlist:new")
+        })
+        .await;
+        // The request is closed now: a third answer is ignored.
+        responses
+            .send(answer("spotify:playlist:late", false))
+            .await
+            .unwrap();
+        h.handle.send(AppCommand::OpenLikedSongs).await;
+        let liked = next_request(&mut requests).await;
+        assert_eq!(liked.kind, ApiRequestKind::LikedSongs { offset: 0 });
+        responses
+            .send(ApiResponse {
+                id: liked.id,
+                result: Ok(ApiData::Collection(crate::Collection {
+                    uri: LIKED_SONGS_URI.into(),
+                    name: "Liked Songs".into(),
+                    items: vec![item("spotify:track:a")],
+                    next_offset: Some(50),
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.library.collection.ready().is_some()).await;
+        assert_eq!(
+            state.library.playlists.ready().unwrap()[0].uri,
+            "spotify:playlist:new"
+        );
+        // Further pages of the liked songs come from their own endpoint.
+        h.handle.send(AppCommand::LoadMoreCollection).await;
+        assert_eq!(
+            next_request(&mut requests).await.kind,
+            ApiRequestKind::LikedSongs { offset: 50 }
+        );
     }
 
     #[tokio::test]
