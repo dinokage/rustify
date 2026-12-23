@@ -11,7 +11,7 @@ use sp_core::{
     SoloistStatus,
 };
 
-use crate::ui::{Focus, Hit, Mode, Region, SideKind, Tab, Ui, sidebar_items};
+use crate::ui::{Focus, Hit, Mode, Region, SideKind, Tab, Ui, sections, sidebar_items};
 
 const BG: Color = Color::Rgb(11, 12, 14);
 const FG: Color = Color::Rgb(231, 233, 237);
@@ -25,6 +25,9 @@ const WARN: Color = Color::Rgb(240, 200, 110);
 const ERROR: Color = Color::Rgb(255, 120, 120);
 
 const SIDEBAR_WIDTH: u16 = 28;
+/// On a wide terminal the sidebar grows to hold the 32-column cover.
+const WIDE_SIDEBAR_WIDTH: u16 = 34;
+const WIDE_MIN_WIDTH: u16 = 120;
 /// Below this width only the focused list is shown.
 const TWO_PANE_MIN_WIDTH: u16 = 80;
 const VOLUME_CELLS: u16 = 10;
@@ -47,11 +50,13 @@ const HELP: &[(&str, &str)] = &[
     ("Space", "play / pause      n b  next / previous"),
     ("Left Right", "seek 5 s      + -  volume"),
     ("s r", "shuffle / repeat      z  compact rows"),
+    ("x", "fold the sidebar section under the selection"),
     ("R", "reload      Esc  dismiss an error"),
     ("q", "quit (playback continues)"),
     ("", ""),
     ("Mouse", "click selects, double-click opens or plays,"),
-    ("", "right-click queues, the wheel scrolls;"),
+    ("", "right-click queues, the wheel scrolls, a click on a"),
+    ("", "sidebar heading folds that section;"),
     ("", "the bars, buttons and tabs are all clickable"),
 ];
 
@@ -252,9 +257,11 @@ fn draw_list(
     offset: &mut usize,
     look: &ListLook,
     regions: &mut Vec<Region>,
-) {
+) -> Vec<(usize, Rect)> {
+    // Where each heading that is on screen was drawn, by entry position.
+    let mut headings = Vec::new();
     if area.width < 8 || area.height == 0 || entries.is_empty() {
-        return;
+        return headings;
     }
     scroll_to(entries, selected, offset, area.height, look.two_line);
     let has = |pick: fn(&Entry) -> &String| entries.iter().any(|e| !pick(e).is_empty());
@@ -285,10 +292,12 @@ fn draw_list(
     let title_width = flexible - album_width - sub_width;
 
     let mut y = area.y;
-    for entry in &entries[*offset..] {
+    let mut drawn = 0;
+    for (position, entry) in entries.iter().enumerate().skip(*offset) {
         if y >= area.bottom() {
             break;
         }
+        drawn += 1;
         let height = entry_height(entry, look.two_line).min(area.bottom() - y);
         let row = Rect::new(area.x, y, area.width, height);
         let Some(index) = entry.index else {
@@ -301,6 +310,7 @@ fn draw_list(
                 fg(DIM),
                 false,
             );
+            headings.push((position, row));
             y += height;
             continue;
         };
@@ -396,6 +406,15 @@ fn draw_list(
         }
         y += height;
     }
+    // A mark in the corner when the list goes on beyond what is shown.
+    let (edge, first) = (area.right() - 1, *offset);
+    if first > 0 {
+        cell(frame, edge, area.y, 1, "↑", fg(ACCENT), false);
+    }
+    if first + drawn < entries.len() {
+        cell(frame, edge, area.bottom() - 1, 1, "↓", fg(ACCENT), false);
+    }
+    headings
 }
 
 /// A message in place of a list.
@@ -485,72 +504,93 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
         rect: area,
         hit: Hit::SidebarArea,
     });
-    // The playing track's cover sits at the bottom of the sidebar when there
-    // is room for it and the list.
-    let area = match &ui.cover {
-        Some(cover)
-            if area.height >= crate::cover::ROWS + 14
-                && area.width >= crate::cover::COLUMNS + 4 =>
-        {
-            let top = area.bottom() - crate::cover::ROWS - 1;
-            for (row, cells) in cover.rows.iter().enumerate() {
+    // The playing track's cover sits at the bottom of the sidebar, in the
+    // largest size that leaves the list at least a dozen rows.
+    let fits =
+        |size: crate::cover::Size| area.height >= size.rows + 14 && area.width >= size.columns + 2;
+    let chosen = ui.cover.as_ref().and_then(|cover| {
+        if fits(crate::cover::LARGE) {
+            Some((crate::cover::LARGE, &cover.large))
+        } else if fits(crate::cover::SMALL) {
+            Some((crate::cover::SMALL, &cover.small))
+        } else {
+            None
+        }
+    });
+    let area = match chosen {
+        Some((size, grid)) => {
+            let top = area.bottom() - size.rows - 1;
+            let left = area.x + (area.width - size.columns) / 2;
+            for (row, cells) in grid.iter().enumerate() {
                 let spans: Vec<Span> = cells
                     .iter()
-                    .map(|(upper, lower)| {
+                    .map(|cell| {
+                        let [fr, fg_, fb] = cell.foreground;
+                        let [br, bg_, bb] = cell.background;
                         Span::styled(
-                            "▀",
+                            cell.glyph.to_string(),
                             Style::new()
-                                .fg(Color::Rgb(upper[0], upper[1], upper[2]))
-                                .bg(Color::Rgb(lower[0], lower[1], lower[2])),
+                                .fg(Color::Rgb(fr, fg_, fb))
+                                .bg(Color::Rgb(br, bg_, bb)),
                         )
                     })
                     .collect();
                 let y = top + u16::try_from(row).unwrap_or(0);
                 frame.render_widget(
                     Paragraph::new(Line::from(spans)),
-                    Rect::new(area.x + 3, y, crate::cover::COLUMNS, 1),
+                    Rect::new(left, y, size.columns, 1),
                 );
             }
-            Rect::new(
-                area.x,
-                area.y,
-                area.width,
-                area.height - crate::cover::ROWS - 2,
-            )
+            Rect::new(area.x, area.y, area.width, area.height - size.rows - 2)
         }
-        _ => area,
+        None => area,
     };
     let library = &state.library;
     let open = library.collection.ready().map(|c| c.uri.as_str());
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut section = None;
-    for (index, item) in sidebar_items(state).iter().enumerate() {
-        if section != Some(item.kind) {
-            section = Some(item.kind);
-            if !entries.is_empty() {
-                entries.push(Entry::heading(""));
-            }
-            entries.push(Entry::heading(match item.kind {
-                SideKind::LikedSongs => "LIBRARY",
-                SideKind::Playlist => "PLAYLISTS",
-                SideKind::Album => "ALBUMS",
-                SideKind::Artist => "ARTISTS",
-            }));
+    let row = |index: usize, name: &str, is_open: bool| Entry {
+        index: Some(index),
+        marker: if is_open { "●".into() } else { " ".into() },
+        title: clean(name),
+        sub: String::new(),
+        album: String::new(),
+        time: String::new(),
+        lit: false,
+    };
+    let items = sidebar_items(state, &ui.collapsed);
+    let mut entries = vec![
+        Entry::heading("LIBRARY"),
+        row(0, "Liked Songs", open == Some(sp_core::LIKED_SONGS_URI)),
+    ];
+    // Entry position of each section heading, to make them clickable.
+    let mut section_at: Vec<(usize, SideKind)> = Vec::new();
+    let mut index = 1;
+    for (kind, list) in sections(state) {
+        if list.is_empty() {
+            continue;
         }
-        let is_open = match item.uri {
-            Some(uri) => open == Some(uri),
-            None => open == Some(sp_core::LIKED_SONGS_URI),
+        let folded = ui.collapsed.contains(&kind);
+        let name = match kind {
+            SideKind::Playlist => "PLAYLISTS",
+            SideKind::Album => "ALBUMS",
+            SideKind::Artist => "ARTISTS",
+            SideKind::LikedSongs => "LIBRARY",
         };
-        entries.push(Entry {
-            index: Some(index),
-            marker: if is_open { "●".into() } else { " ".into() },
-            title: clean(item.name),
-            sub: String::new(),
-            album: String::new(),
-            time: String::new(),
-            lit: false,
-        });
+        entries.push(Entry::heading(""));
+        section_at.push((entries.len(), kind));
+        entries.push(Entry::heading(&format!(
+            "{} {name}  {}",
+            if folded { "▸" } else { "▾" },
+            list.len()
+        )));
+        if folded {
+            continue;
+        }
+        for item in list {
+            entries.push(row(index, &item.name, open == Some(item.uri.as_str())));
+            index += 1;
+        }
     }
+    debug_assert_eq!(index, items.len());
     // Say why the playlists are missing instead of leaving them out silently.
     let status = match &library.playlists {
         Load::Loading => Some(("Loading your library…".to_string(), DIM)),
@@ -576,7 +616,7 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
         hit: Hit::Sidebar,
         title: SOFT,
     };
-    draw_list(
+    let headings = draw_list(
         frame,
         list,
         &entries,
@@ -585,6 +625,14 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut Ui, state: &AppState) {
         &look,
         &mut ui.regions,
     );
+    for (position, rect) in headings {
+        if let Some((_, kind)) = section_at.iter().find(|(at, _)| *at == position) {
+            ui.regions.push(Region {
+                rect,
+                hit: Hit::Section(*kind),
+            });
+        }
+    }
 }
 
 fn collection_meta(collection: &Collection) -> String {
@@ -1171,7 +1219,11 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui, state: &AppState, now_ms: u64) {
 
     if body.width >= TWO_PANE_MIN_WIDTH {
         let [sidebar, divider, main] = Layout::horizontal([
-            Constraint::Length(SIDEBAR_WIDTH),
+            Constraint::Length(if body.width >= WIDE_MIN_WIDTH {
+                WIDE_SIDEBAR_WIDTH
+            } else {
+                SIDEBAR_WIDTH
+            }),
             Constraint::Length(1),
             Constraint::Min(0),
         ])
@@ -1594,27 +1646,96 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_is_drawn_under_the_library_when_there_is_room() {
+    fn the_cover_is_drawn_in_the_largest_size_that_fits() {
         let state = sample_state();
-        let rows = vec![
-            vec![([200, 0, 0], [0, 0, 200]); usize::from(crate::cover::COLUMNS)];
-            usize::from(crate::cover::ROWS)
-        ];
+        let cell = crate::ui::CoverCell {
+            glyph: '▚',
+            foreground: [200, 0, 0],
+            background: [0, 0, 200],
+        };
+        let grid = |size: crate::cover::Size| {
+            vec![vec![cell; usize::from(size.columns)]; usize::from(size.rows)]
+        };
+        let (large, small) = (crate::cover::LARGE, crate::cover::SMALL);
         let mut ui = Ui {
             cover: Some(crate::ui::Cover {
                 url: "u".into(),
-                rows,
+                large: grid(large),
+                small: grid(small),
             }),
             ..Ui::default()
         };
-        let tall = screen(&mut ui, &state, 120, 40);
-        assert_eq!(
-            tall.matches('▀').count(),
-            usize::from(crate::cover::COLUMNS * crate::cover::ROWS)
+        let cells = |text: String| text.matches('▚').count();
+        let count = |size: crate::cover::Size| usize::from(size.columns * size.rows);
+        // Wide and tall: the 32 x 16 cover, with the library still listed.
+        let roomy = screen(&mut ui, &state, 140, 44);
+        assert!(roomy.contains("playlist p2"));
+        assert_eq!(cells(roomy), count(large));
+        // Narrower than the wide sidebar needs, or too short for 16 rows.
+        assert_eq!(cells(screen(&mut ui, &state, 110, 44)), count(small));
+        assert_eq!(cells(screen(&mut ui, &state, 140, 34)), count(small));
+        // Too short for either: the list keeps the space.
+        assert_eq!(cells(screen(&mut ui, &state, 140, 24)), 0);
+
+        // Drawing stays cheap: a full frame with the large cover, many times.
+        let started = std::time::Instant::now();
+        for _ in 0..200 {
+            screen(&mut ui, &state, 140, 44);
+        }
+        let per_frame = started.elapsed() / 200;
+        println!("frame with the large cover: {per_frame:?}");
+        assert!(
+            // About 1 ms optimised and 11 ms unoptimised where this was
+            // written; loose, so that a slow CI runner passes.
+            per_frame < std::time::Duration::from_millis(250),
+            "{per_frame:?}"
         );
-        assert!(tall.contains("playlist p2"));
-        // Too short: the list keeps the space.
-        assert_eq!(screen(&mut ui, &state, 120, 24).matches('▀').count(), 0);
+    }
+
+    #[test]
+    fn sidebar_headings_show_counts_fold_on_click_and_long_lists_show_arrows() {
+        let mut state = sample_state();
+        state.library.playlists = Load::Ready(
+            (0..40)
+                .map(|i| crate::ui::tests::item(EntityKind::Playlist, &format!("p{i}")))
+                .collect(),
+        );
+        state.library.albums = Load::Ready(vec![crate::ui::tests::item(EntityKind::Album, "a1")]);
+        let mut ui = Ui::default();
+        let text = screen(&mut ui, &state, 120, 30);
+        // Forty playlists do not fit: the albums are below, and an arrow says so.
+        assert!(
+            text.contains("▾ PLAYLISTS  40") && !text.contains("ALBUMS"),
+            "{text}"
+        );
+        assert!(text.contains('↓') && !text.contains('↑'), "{text}");
+        // A click on the heading folds the playlists and the albums appear.
+        assert!(click(&mut ui, &state, Hit::Section(SideKind::Playlist), 0).is_empty());
+        let text = screen(&mut ui, &state, 120, 30);
+        for expected in ["▸ PLAYLISTS  40", "▾ ALBUMS  1", "album a1"] {
+            assert!(
+                text.contains(expected),
+                "missing {expected:?} in:
+{text}"
+            );
+        }
+        assert!(
+            !text.contains("playlist p3") && !text.contains('↓'),
+            "{text}"
+        );
+        // The row under the pointer is the album now, and opens as one.
+        click(&mut ui, &state, Hit::Sidebar(1), 5_000);
+        assert_eq!(
+            click(&mut ui, &state, Hit::Sidebar(1), 5_100),
+            vec![AppCommand::OpenCollection {
+                uri: "spotify:album:a1".into()
+            }]
+        );
+        // Scrolled down, the top shows that there is more above.
+        ui.collapsed.clear();
+        ui.focus = Focus::Sidebar;
+        ui.sidebar_sel = 40;
+        assert!(screen(&mut ui, &state, 120, 30).contains('↑'));
     }
 
     #[test]

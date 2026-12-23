@@ -27,7 +27,9 @@ const VOLUME_UNKNOWN: u8 = u8::MAX;
 /// How often a changed volume is written to `volume_file`.
 const VOLUME_SAVE_INTERVAL: Duration = Duration::from_millis(250);
 /// Time allowed for `soloist --version`.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+// Generous: this runs beside the connection, never in its way, and the
+// first launch of a binary can take seconds on a loaded machine.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 /// The daemon log is started afresh once it grows past this.
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 

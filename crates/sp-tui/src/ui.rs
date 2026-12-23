@@ -62,8 +62,10 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Tab(Tab),
-    /// A playlist in the sidebar.
+    /// A row of the sidebar.
     Sidebar(usize),
+    /// A sidebar section heading: folds the section away or brings it back.
+    Section(SideKind),
     /// An entry of the main list.
     Row(usize),
     /// The "add to queue" mark of a main-list entry.
@@ -92,13 +94,21 @@ pub struct Region {
     pub hit: Hit,
 }
 
-/// The playing track's cover, reduced to coloured cells: each cell shows two
-/// pixels, the upper as foreground and the lower as background of `▀`.
+/// One cell of the cover: a quadrant block character in two colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverCell {
+    pub glyph: char,
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+}
+
+/// The playing track's cover, reduced to coloured cells in two sizes (see
+/// `cover::LARGE` and `cover::SMALL`); the view draws the one that fits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cover {
     pub url: String,
-    /// Rows of `(upper, lower)` RGB pairs.
-    pub rows: Vec<Vec<([u8; 3], [u8; 3])>>,
+    pub large: Vec<Vec<CoverCell>>,
+    pub small: Vec<Vec<CoverCell>>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -134,6 +144,8 @@ pub struct Ui {
     /// A start-up problem worth keeping on screen (e.g. no client id).
     pub notice: Option<String>,
     pub cover: Option<Cover>,
+    /// Sidebar sections that are folded away.
+    pub collapsed: Vec<SideKind>,
     /// Clickable regions of the frame on screen; later entries are on top.
     pub regions: Vec<Region>,
     /// Position the scrubber is being dragged to, until the button is released.
@@ -162,6 +174,7 @@ impl Default for Ui {
             quit: false,
             notice: None,
             cover: None,
+            collapsed: Vec::new(),
             regions: Vec::new(),
             scrub_ms: None,
             last_click: None,
@@ -191,28 +204,38 @@ pub enum SideKind {
 
 pub struct SideItem<'a> {
     pub kind: SideKind,
-    pub name: &'a str,
     /// ~None~ for the liked songs, which have no URI.
     pub uri: Option<&'a str>,
 }
 
-/// The sidebar in display order: liked songs, playlists, saved albums,
-/// followed artists. Lists that have not loaded contribute nothing.
-pub fn sidebar_items(state: &AppState) -> Vec<SideItem<'_>> {
+/// The sections of the sidebar that can be folded away, with what they hold.
+fn loaded(load: &sp_core::Load<Vec<MediaItem>>) -> &[MediaItem] {
+    load.ready().map_or(&[], Vec::as_slice)
+}
+
+pub fn sections(state: &AppState) -> [(SideKind, &[MediaItem]); 3] {
     let library = &state.library;
+    [
+        (SideKind::Playlist, loaded(&library.playlists)),
+        (SideKind::Album, loaded(&library.albums)),
+        (SideKind::Artist, loaded(&library.artists)),
+    ]
+}
+
+/// The selectable rows of the sidebar in display order: liked songs, then
+/// the playlists, saved albums and followed artists whose section is not in
+/// `collapsed`. Lists that have not loaded contribute nothing.
+pub fn sidebar_items<'a>(state: &'a AppState, collapsed: &[SideKind]) -> Vec<SideItem<'a>> {
     let mut items = vec![SideItem {
         kind: SideKind::LikedSongs,
-        name: "Liked Songs",
         uri: None,
     }];
-    for (kind, list) in [
-        (SideKind::Playlist, &library.playlists),
-        (SideKind::Album, &library.albums),
-        (SideKind::Artist, &library.artists),
-    ] {
-        items.extend(list.ready().into_iter().flatten().map(|item| SideItem {
+    for (kind, list) in sections(state) {
+        if collapsed.contains(&kind) {
+            continue;
+        }
+        items.extend(list.iter().map(|item| SideItem {
             kind,
-            name: item.name.as_str(),
             uri: Some(item.uri.as_str()),
         }));
     }
@@ -235,8 +258,31 @@ fn ratio(rect: Rect, column: u16) -> f64 {
 }
 
 impl Ui {
-    fn sidebar_len(state: &AppState) -> usize {
-        sidebar_items(state).len()
+    fn sidebar_len(&self, state: &AppState) -> usize {
+        sidebar_items(state, &self.collapsed).len()
+    }
+
+    /// Folds a sidebar section away or brings it back. The selection moves
+    /// to the row above a section that is folded from under it.
+    pub fn toggle_section(&mut self, kind: SideKind, state: &AppState) {
+        if let Some(at) = self.collapsed.iter().position(|k| *k == kind) {
+            self.collapsed.remove(at);
+            return;
+        }
+        let items = sidebar_items(state, &self.collapsed);
+        let first = items.iter().position(|item| item.kind == kind);
+        let selected = items.get(self.sidebar_sel).map(|item| item.kind);
+        if let Some(first) = first {
+            if selected == Some(kind) {
+                self.sidebar_sel = first.saturating_sub(1);
+            } else if self.sidebar_sel > first {
+                // Rows below the folded section move up by its length.
+                let length = items.iter().filter(|item| item.kind == kind).count();
+                self.sidebar_sel -= length;
+            }
+        }
+        self.collapsed.push(kind);
+        self.offsets.sidebar = 0;
     }
 
     fn main_len(&self, state: &AppState) -> usize {
@@ -274,7 +320,7 @@ impl Ui {
     pub fn clamp(&mut self, state: &AppState) {
         let library = &state.library;
         let last = |len: usize| len.saturating_sub(1);
-        self.sidebar_sel = self.sidebar_sel.min(last(Self::sidebar_len(state)));
+        self.sidebar_sel = self.sidebar_sel.min(last(self.sidebar_len(state)));
         self.library_sel = self.library_sel.min(last(
             library.collection.ready().map_or(0, |c| c.items.len()),
         ));
@@ -350,7 +396,7 @@ impl Ui {
 
     /// Enter or a double click on a playlist in the sidebar.
     fn activate_sidebar(&mut self, state: &AppState, out: &mut Vec<AppCommand>) {
-        let items = sidebar_items(state);
+        let items = sidebar_items(state, &self.collapsed);
         match items.get(self.sidebar_sel) {
             Some(SideItem { uri: Some(uri), .. }) => self.open((*uri).to_string(), out),
             Some(SideItem { uri: None, .. }) => {
@@ -393,7 +439,7 @@ impl Ui {
 
     fn move_to(&mut self, target: isize, state: &AppState, out: &mut Vec<AppCommand>) {
         let len = match self.focus {
-            Focus::Sidebar => Self::sidebar_len(state),
+            Focus::Sidebar => self.sidebar_len(state),
             Focus::Main => self.main_len(state),
         };
         let clamped = usize::try_from(target.max(0))
@@ -461,6 +507,18 @@ impl Ui {
                 self.switch_tab(previous, &mut out);
             }
             KeyCode::Char('z') => self.compact = !self.compact,
+            KeyCode::Char('x') => {
+                // Fold the section the selection is in; with the selection on
+                // the liked songs, bring every section back.
+                let kind = sidebar_items(state, &self.collapsed)
+                    .get(self.sidebar_sel)
+                    .map(|item| item.kind);
+                match kind {
+                    Some(SideKind::LikedSongs) | None => self.collapsed.clear(),
+                    Some(kind) => self.toggle_section(kind, state),
+                }
+                self.focus = Focus::Sidebar;
+            }
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1, state, &mut out),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1, state, &mut out),
             KeyCode::PageDown => self.move_by(PAGE_STEP, state, &mut out),
@@ -473,7 +531,7 @@ impl Ui {
             },
             KeyCode::Char('p') => {
                 let uri = match self.focus {
-                    Focus::Sidebar => sidebar_items(state)
+                    Focus::Sidebar => sidebar_items(state, &self.collapsed)
                         .get(self.sidebar_sel)
                         .and_then(|item| item.uri)
                         .map(str::to_owned),
@@ -685,6 +743,10 @@ impl Ui {
                 }
             }
             Hit::AddRow(index) => self.queue_entry(index, state, out),
+            Hit::Section(kind) => {
+                self.focus = Focus::Sidebar;
+                self.toggle_section(kind, state);
+            }
             Hit::SidebarArea => self.focus = Focus::Sidebar,
             Hit::MainArea => self.focus = Focus::Main,
             Hit::PlayOpen => self.play_open(state, out),
@@ -710,7 +772,7 @@ impl Ui {
 
     fn wheel(&mut self, hit: Hit, direction: isize, state: &AppState, out: &mut Vec<AppCommand>) {
         let focus = match hit {
-            Hit::Sidebar(_) | Hit::SidebarArea => Focus::Sidebar,
+            Hit::Sidebar(_) | Hit::Section(_) | Hit::SidebarArea => Focus::Sidebar,
             Hit::Row(_) | Hit::AddRow(_) | Hit::MainArea => Focus::Main,
             Hit::Volume => {
                 let delta = if direction < 0 {
@@ -1011,6 +1073,46 @@ pub(crate) mod tests {
         assert_eq!((ui.library_sel, ui.queue_sel, ui.devices_sel), (7, 1, 1));
         ui.clamp(&AppState::default());
         assert_eq!((ui.library_sel, ui.queue_sel, ui.sidebar_sel), (0, 0, 0));
+    }
+
+    #[test]
+    fn sidebar_sections_fold_and_the_selection_follows() {
+        let mut state = sample_state();
+        state.library.albums = Load::Ready(vec![item(EntityKind::Album, "a1")]);
+        state.library.artists = Load::Ready(vec![item(EntityKind::Artist, "r1")]);
+        let mut ui = Ui::default();
+        let names = |ui: &Ui| -> Vec<String> {
+            sidebar_items(&state, &ui.collapsed)
+                .iter()
+                .map(|i| i.uri.unwrap_or("liked").to_string())
+                .collect()
+        };
+        assert_eq!(names(&ui).len(), 5);
+        // Selection on the album (row 3); folding the playlists above it
+        // keeps it on the album.
+        ui.sidebar_sel = 3;
+        ui.toggle_section(SideKind::Playlist, &state);
+        assert_eq!(
+            names(&ui),
+            ["liked", "spotify:album:a1", "spotify:artist:r1"]
+        );
+        assert_eq!(ui.sidebar_sel, 1);
+        // `x` folds the section under the selection and steps above it.
+        press(&mut ui, &state, KeyCode::Char('x'));
+        assert_eq!(names(&ui), ["liked", "spotify:artist:r1"]);
+        assert_eq!(ui.sidebar_sel, 0);
+        // On the liked songs, `x` brings everything back.
+        press(&mut ui, &state, KeyCode::Char('x'));
+        assert_eq!(names(&ui).len(), 5);
+        // Enter still opens what the row shows after folding.
+        ui.toggle_section(SideKind::Playlist, &state);
+        ui.sidebar_sel = 1;
+        assert_eq!(
+            press(&mut ui, &state, KeyCode::Enter),
+            vec![AppCommand::OpenCollection {
+                uri: "spotify:album:a1".into()
+            }]
+        );
     }
 
     #[test]
