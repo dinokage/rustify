@@ -4,14 +4,18 @@
 
 use sp_core::{
     ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, AuthState, Collection,
-    ConnectDevice, EntityKind, LIKED_SONGS_URI, MediaItem, SearchResults, SpotifyUri,
+    ConnectDevice, EntityKind, Home, LIKED_SONGS_URI, MediaItem, SearchResults, SpotifyUri,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::client::ApiClient;
+use crate::client::{NewPlaylist, PlaylistDetails, TimeRange};
 use crate::error::ApiError;
-use crate::models::{Album, Artist, Page, PlayableItem, Playlist, PlaylistEntry, Track};
+use crate::models::{
+    Album, Artist, Audiobook, Episode, Image, Page, PlayableItem, Playlist, PlaylistEntry, Show,
+    Track,
+};
 use crate::token::{TokenError, TokenSource};
 
 const BUFFER: usize = 32;
@@ -19,12 +23,17 @@ const TRANSFER_SETTLE: std::time::Duration = std::time::Duration::from_millis(70
 const PAGE: u32 = 50;
 /// Upper bound on the playlists fetched for the sidebar (4 requests).
 const MAX_PLAYLISTS: usize = 200;
-const SEARCH_KINDS: [EntityKind; 4] = [
+const SEARCH_KINDS: [EntityKind; 7] = [
     EntityKind::Track,
     EntityKind::Album,
     EntityKind::Artist,
     EntityKind::Playlist,
+    EntityKind::Show,
+    EntityKind::Episode,
+    EntityKind::Audiobook,
 ];
+/// Entries per list of the home screen.
+const HOME_ITEMS: u32 = 20;
 
 /// Channel ends to hand to `CoreActor::with_api`. Dropping the request sender
 /// stops the backend.
@@ -87,6 +96,9 @@ async fn fetch<T: TokenSource>(
                 albums: items(found.albums, album_item),
                 artists: items(found.artists, artist_item),
                 playlists: items(found.playlists, playlist_item),
+                shows: items(found.shows, show_item),
+                episodes: items(found.episodes, episode_item),
+                audiobooks: items(found.audiobooks, audiobook_item),
             }))
         }
         ApiRequestKind::Playlists => {
@@ -141,10 +153,112 @@ async fn fetch<T: TokenSource>(
                 items: page
                     .items
                     .iter()
-                    .filter_map(|saved| track_item(saved.track.as_ref()?))
+                    .filter_map(|saved| {
+                        let mut item = track_item(saved.track.as_ref()?)?;
+                        item.added_at = saved.added_at.clone();
+                        Some(item)
+                    })
                     .collect(),
                 ..Collection::default()
             }))
+        }
+        ApiRequestKind::Home => {
+            let recent = client.recently_played(HOME_ITEMS).await?;
+            let mut seen = std::collections::HashSet::new();
+            let recent = recent
+                .items
+                .iter()
+                .filter_map(|played| track_item(played.track.as_ref()?))
+                .filter(|item| seen.insert(item.uri.clone()))
+                .collect();
+            let top_tracks = client
+                .top_tracks(TimeRange::ShortTerm, HOME_ITEMS, 0)
+                .await?;
+            let top_artists = client
+                .top_artists(TimeRange::ShortTerm, HOME_ITEMS, 0)
+                .await?;
+            Ok(ApiData::Home(Home {
+                recent,
+                top_tracks: top_tracks.items.iter().filter_map(track_item).collect(),
+                top_artists: top_artists.items.iter().filter_map(artist_item).collect(),
+            }))
+        }
+        ApiRequestKind::Save { uri } => {
+            client.library_save(&[parse(&uri)?]).await?;
+            Ok(ApiData::Saved(vec![(uri, true)]))
+        }
+        ApiRequestKind::Unsave { uri } => {
+            client.library_remove(&[parse(&uri)?]).await?;
+            Ok(ApiData::Saved(vec![(uri, false)]))
+        }
+        ApiRequestKind::Contains { uris } => {
+            let parsed = uris
+                .iter()
+                .map(|uri| parse(uri))
+                .collect::<Result<Vec<_>, _>>()?;
+            let flags = client.library_contains(&parsed).await?;
+            Ok(ApiData::Saved(uris.into_iter().zip(flags).collect()))
+        }
+        ApiRequestKind::CreatePlaylist { name } => {
+            let mut playlist = NewPlaylist::new(name);
+            playlist.public = Some(false);
+            client.create_playlist(&playlist).await?;
+            Ok(ApiData::Changed {
+                playlist: None,
+                playlists: true,
+            })
+        }
+        ApiRequestKind::RenamePlaylist { uri, name } => {
+            client
+                .update_playlist_details(&uri, &PlaylistDetails::rename(name))
+                .await?;
+            Ok(ApiData::Changed {
+                playlist: Some(uri),
+                playlists: true,
+            })
+        }
+        ApiRequestKind::AddToPlaylist { playlist, uris } => {
+            let parsed = uris
+                .iter()
+                .map(|uri| parse(uri))
+                .collect::<Result<Vec<_>, _>>()?;
+            client.add_playlist_items(&playlist, &parsed, None).await?;
+            Ok(ApiData::Changed {
+                playlist: Some(playlist),
+                playlists: false,
+            })
+        }
+        ApiRequestKind::RemoveFromPlaylist { playlist, uris } => {
+            let parsed = uris
+                .iter()
+                .map(|uri| parse(uri))
+                .collect::<Result<Vec<_>, _>>()?;
+            client
+                .remove_playlist_items(&playlist, &parsed, None)
+                .await?;
+            Ok(ApiData::Changed {
+                playlist: Some(playlist),
+                playlists: false,
+            })
+        }
+        ApiRequestKind::MovePlaylistItem { playlist, from, to } => {
+            // The API inserts before an index counted with the entry still
+            // in place, so moving down lands one further on.
+            let insert_before = if to > from { to + 1 } else { to };
+            client
+                .reorder_playlist_items(&playlist, from, insert_before, None, None)
+                .await?;
+            Ok(ApiData::Changed {
+                playlist: Some(playlist),
+                playlists: false,
+            })
+        }
+        ApiRequestKind::DeletePlaylist { uri } => {
+            client.library_remove(&[parse(&uri)?]).await?;
+            Ok(ApiData::Changed {
+                playlist: None,
+                playlists: true,
+            })
         }
         ApiRequestKind::Lyrics { .. } => Err(ApiError::InvalidRequest(
             "lyrics do not come from the Web API".into(),
@@ -199,6 +313,7 @@ async fn collection<T: TokenSource>(
                 let playlist = client.playlist(uri).await?;
                 out.name = playlist.name.clone();
                 out.detail = owner_name(&playlist);
+                out.image = image(&playlist.images);
                 // The playlist object embeds its first page; use it when it
                 // is really there.
                 page = playlist
@@ -217,6 +332,7 @@ async fn collection<T: TokenSource>(
             let album = client.album(uri).await?;
             out.name = album.name.clone();
             out.detail = album_detail(&album);
+            out.image = image(&album.images);
             if let Some(tracks) = &album.tracks {
                 out.total = tracks.total.or(album.total_tracks);
                 out.items = tracks.items.iter().filter_map(track_item).collect();
@@ -224,12 +340,36 @@ async fn collection<T: TokenSource>(
         }
         EntityKind::Artist => {
             if offset == 0 {
-                out.name = client.artist(uri).await?.name;
+                let artist = client.artist(uri).await?;
+                out.image = image(&artist.images);
+                out.name = artist.name;
             }
             let albums = client.artist_albums(uri, &[], PAGE, offset).await?;
             out.total = albums.total;
             out.next_offset = albums.next_offset();
             out.items = albums.items.iter().filter_map(album_item).collect();
+        }
+        EntityKind::Show => {
+            let page = client.show(uri).await?;
+            let show = &page.show;
+            out.name = show.name.clone();
+            out.detail = show.publisher.clone().unwrap_or_default();
+            out.image = image(&show.images);
+            if let Some(episodes) = &page.episodes {
+                out.total = episodes.total.or(show.total_episodes);
+                out.items = episodes
+                    .items
+                    .iter()
+                    .filter_map(|episode| {
+                        let mut item = episode_item(episode)?;
+                        // Inside the show's own page the show name is noise.
+                        if item.detail.is_empty() {
+                            item.detail = episode.release_date.clone().unwrap_or_default();
+                        }
+                        Some(item)
+                    })
+                    .collect();
+            }
         }
         other => {
             return Err(ApiError::InvalidRequest(format!(
@@ -266,6 +406,8 @@ fn track_item(track: &Track) -> Option<MediaItem> {
             .as_ref()
             .map(|a| a.name.clone())
             .filter(|n| !n.is_empty()),
+        image: track.album.as_ref().and_then(|a| image(&a.images)),
+        added_at: None,
         duration_ms: track.duration_ms,
     })
 }
@@ -286,8 +428,8 @@ fn album_item(album: &Album) -> Option<MediaItem> {
         kind: EntityKind::Album,
         name: album.name.clone(),
         detail: album_detail(album),
-        album: None,
-        duration_ms: None,
+        image: image(&album.images),
+        ..MediaItem::default()
     })
 }
 
@@ -296,9 +438,8 @@ fn artist_item(artist: &Artist) -> Option<MediaItem> {
         uri: artist.uri.clone()?,
         kind: EntityKind::Artist,
         name: artist.name.clone(),
-        detail: String::new(),
-        album: None,
-        duration_ms: None,
+        image: image(&artist.images),
+        ..MediaItem::default()
     })
 }
 
@@ -316,28 +457,78 @@ fn playlist_item(playlist: &Playlist) -> Option<MediaItem> {
         kind: EntityKind::Playlist,
         name: playlist.name.clone(),
         detail: owner_name(playlist),
-        album: None,
-        duration_ms: None,
+        image: image(&playlist.images),
+        ..MediaItem::default()
+    })
+}
+
+fn show_item(show: &Show) -> Option<MediaItem> {
+    Some(MediaItem {
+        uri: show.uri.clone()?,
+        kind: EntityKind::Show,
+        name: show.name.clone(),
+        detail: show.publisher.clone().unwrap_or_default(),
+        image: image(&show.images),
+        ..MediaItem::default()
+    })
+}
+
+fn episode_item(episode: &Episode) -> Option<MediaItem> {
+    Some(MediaItem {
+        uri: episode.uri.clone()?,
+        kind: EntityKind::Episode,
+        name: episode.name.clone(),
+        detail: episode
+            .show
+            .as_ref()
+            .map(|show| show.name.clone())
+            .unwrap_or_default(),
+        image: image(&episode.images),
+        duration_ms: episode.duration_ms,
+        ..MediaItem::default()
+    })
+}
+
+fn audiobook_item(book: &Audiobook) -> Option<MediaItem> {
+    Some(MediaItem {
+        uri: book.uri.clone()?,
+        kind: EntityKind::Audiobook,
+        name: book.name.clone(),
+        detail: book
+            .authors
+            .iter()
+            .map(|author| author.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        image: image(&book.images),
+        ..MediaItem::default()
     })
 }
 
 fn entry_item(entry: &PlaylistEntry) -> Option<MediaItem> {
-    match entry.item.as_ref()? {
-        PlayableItem::Track(track) => track_item(track),
-        PlayableItem::Episode(episode) => Some(MediaItem {
-            uri: episode.uri.clone()?,
-            kind: EntityKind::Episode,
-            name: episode.name.clone(),
-            detail: episode
-                .show
-                .as_ref()
-                .map(|show| show.name.clone())
-                .unwrap_or_default(),
-            album: None,
-            duration_ms: episode.duration_ms,
-        }),
-        PlayableItem::Unknown { .. } => None,
-    }
+    let mut item = match entry.item.as_ref()? {
+        PlayableItem::Track(track) => track_item(track)?,
+        PlayableItem::Episode(episode) => episode_item(episode)?,
+        PlayableItem::Unknown { .. } => return None,
+    };
+    item.added_at = entry.added_at.clone();
+    Some(item)
+}
+
+/// The address of the image nearest to 300 pixels wide: enough for a list
+/// row or a card without downloading the largest.
+fn image(images: &Option<Vec<Image>>) -> Option<String> {
+    images
+        .as_ref()?
+        .iter()
+        .filter(|image| !image.url.is_empty())
+        .min_by_key(|image| image.width.unwrap_or(300).abs_diff(300))
+        .map(|image| image.url.clone())
+}
+
+fn parse(uri: &str) -> Result<SpotifyUri, ApiError> {
+    uri.parse()
+        .map_err(|error: sp_core::CoreError| ApiError::InvalidRequest(error.to_string()))
 }
 
 /// Words an error for the user and extracts what it says about the session

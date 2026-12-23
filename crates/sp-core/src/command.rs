@@ -78,6 +78,44 @@ pub enum AppCommand {
     QueueAll {
         uris: Vec<String>,
     },
+    /// Fetch the user's recently played and most-played music.
+    LoadHome,
+    /// Put a URI in the library or take it out: like a track, save an album,
+    /// follow an artist or a playlist.
+    SetSaved {
+        uri: String,
+        saved: bool,
+    },
+    /// Find out which of these URIs are in the library; the answers land in
+    /// `Library::saved`. URIs already known are not asked about again.
+    CheckSaved {
+        uris: Vec<String>,
+    },
+    CreatePlaylist {
+        name: String,
+    },
+    RenamePlaylist {
+        uri: String,
+        name: String,
+    },
+    AddToPlaylist {
+        playlist_uri: String,
+        uris: Vec<String>,
+    },
+    RemoveFromPlaylist {
+        playlist_uri: String,
+        uris: Vec<String>,
+    },
+    /// Move the entry at index `from` of a playlist to index `to`.
+    MovePlaylistItem {
+        playlist_uri: String,
+        from: u32,
+        to: u32,
+    },
+    /// Remove a playlist from the library (Spotify's "delete").
+    DeletePlaylist {
+        uri: String,
+    },
     /// Fetch lyrics for the playing track, and keep doing so as the track
     /// changes. The track's title and artist are sent to the lyrics service.
     LoadLyrics,

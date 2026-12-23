@@ -98,7 +98,7 @@ All of the following exist as typed client methods with offline tests and have b
 | 1 | `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-cli` | Done; Web API reads and playlist/library writes verified live |
 | 2 | Close the Phase 1 gaps in `ARCHITECTURE.md` §6, then `sp-cache` and Web API integration in the core (search/library/playlists in `AppState`) | Partly: search, playlists and collection contents are in the core (2026-12-23); `sp-cache`, library and playlist-editing intents are not started |
 | 3 | `sp-tui`, with `sp-lyrics` and `sp-os` (`sp-lyrics`, a first `sp-cache` and half-block cover art and macOS media keys through `sp-os` were added 2026-12-23) | `sp-tui` first cut works against the real daemon and Web API (2026-12-23): tabbed layout with playlists, search, contents, queue and devices, a player bar, and full mouse support. No cover art, lyrics or media keys; `sp-lyrics` and `sp-os` not started |
-| 4 | `sp-gui` | Not started |
+| 4 | `sp-gui` | First cut (2026-12-23): the TUI's tabs, sidebar and player as a window, with real cover images and media keys. Rendered and smoke-started, not yet used by hand |
 
 ## 6. Phase 1 Exit Criteria
 

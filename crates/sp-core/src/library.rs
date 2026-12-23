@@ -24,6 +24,12 @@ pub struct MediaItem {
     pub detail: String,
     /// Album of a track, when known.
     pub album: Option<String>,
+    /// Address of a cover or portrait image, when the server gave one.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// When the item was added to the playlist or library (RFC 3339).
+    #[serde(default)]
+    pub added_at: Option<String>,
     pub duration_ms: Option<u64>,
 }
 
@@ -97,6 +103,13 @@ pub struct SearchResults {
     pub albums: Vec<MediaItem>,
     pub artists: Vec<MediaItem>,
     pub playlists: Vec<MediaItem>,
+    /// Podcasts.
+    #[serde(default)]
+    pub shows: Vec<MediaItem>,
+    #[serde(default)]
+    pub episodes: Vec<MediaItem>,
+    #[serde(default)]
+    pub audiobooks: Vec<MediaItem>,
 }
 
 impl SearchResults {
@@ -105,16 +118,33 @@ impl SearchResults {
             && self.albums.is_empty()
             && self.artists.is_empty()
             && self.playlists.is_empty()
+            && self.shows.is_empty()
+            && self.episodes.is_empty()
+            && self.audiobooks.is_empty()
     }
 }
 
-/// The contents of a playlist or album (tracks), or of an artist (albums).
+/// What a home screen can show without recommendations: the user's own
+/// recent and most-played music.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Home {
+    /// Recently played tracks, newest first, without repeats.
+    pub recent: Vec<MediaItem>,
+    pub top_tracks: Vec<MediaItem>,
+    pub top_artists: Vec<MediaItem>,
+}
+
+/// The contents of a playlist, album or show (tracks or episodes), or of an
+/// artist (albums).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Collection {
     pub uri: String,
     pub kind: EntityKind,
     pub name: String,
     pub detail: String,
+    /// Address of the cover image, when the server gave one.
+    #[serde(default)]
+    pub image: Option<String>,
     pub items: Vec<MediaItem>,
     /// Number of entries the server holds, when it said.
     pub total: Option<u32>,
@@ -138,6 +168,11 @@ pub struct Library {
     pub artists: Load<Vec<MediaItem>>,
     /// The playlist, album or artist that is open.
     pub collection: Load<Collection>,
+    /// The user's recent and most-played music.
+    pub home: Load<Home>,
+    /// Whether a URI is in the user's library (liked, saved or followed),
+    /// for the URIs that have been checked or changed.
+    pub saved: std::collections::BTreeMap<String, bool>,
     /// The account's Connect devices.
     pub devices: Load<Vec<ConnectDevice>>,
     /// Lyrics of the playing track, once a frontend has asked for them.
@@ -172,6 +207,43 @@ pub enum ApiRequestKind {
     Collection {
         uri: String,
         offset: u32,
+    },
+    Home,
+    /// Add URIs to the library (like, save, follow).
+    Save {
+        uri: String,
+    },
+    Unsave {
+        uri: String,
+    },
+    /// Which of these URIs are in the library.
+    Contains {
+        uris: Vec<String>,
+    },
+    CreatePlaylist {
+        name: String,
+    },
+    RenamePlaylist {
+        uri: String,
+        name: String,
+    },
+    AddToPlaylist {
+        playlist: String,
+        uris: Vec<String>,
+    },
+    RemoveFromPlaylist {
+        playlist: String,
+        uris: Vec<String>,
+    },
+    /// Move the entry at index `from` so that it ends up at index `to`.
+    MovePlaylistItem {
+        playlist: String,
+        from: u32,
+        to: u32,
+    },
+    /// Remove a playlist from the library, which is how one is deleted.
+    DeletePlaylist {
+        uri: String,
     },
     Devices,
     /// Lyrics of a track, looked up by what it is called.
@@ -208,6 +280,15 @@ pub enum ApiData {
     Collection(Collection),
     Devices(Vec<ConnectDevice>),
     Lyrics(Lyrics),
+    Home(Home),
+    /// Library membership of the URIs asked about or just changed.
+    Saved(Vec<(String, bool)>),
+    /// A playlist edit went through: `playlist` names the one whose contents
+    /// changed, `playlists` says the list of playlists itself did.
+    Changed {
+        playlist: Option<String>,
+        playlists: bool,
+    },
 }
 
 /// Why a request failed, already worded for the user.

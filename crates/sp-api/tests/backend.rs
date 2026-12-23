@@ -49,7 +49,7 @@ async fn search_results_arrive_flattened_under_the_request_id() {
     assert_eq!(request.line(), "GET /search");
     assert_eq!(
         request.query_value("type").as_deref(),
-        Some("track,album,artist,playlist")
+        Some("track,album,artist,playlist,show,episode,audiobook")
     );
     assert_eq!(request.query_value("limit").as_deref(), Some("10"));
 }

@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use url::Url;
 
-/// The only host covers are fetched from. A cover URL comes from the
-/// playback engine; anything pointing elsewhere is refused, not followed.
-const IMAGE_HOST: &str = "i.scdn.co";
+/// Spotify's image hosts: album and artist art, playlist mosaics, and
+/// user-uploaded playlist covers. An image address comes from the playback
+/// engine or the Web API; anything pointing elsewhere is refused.
+const IMAGE_HOSTS: [&str; 3] = ["i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com"];
+const IMAGE_HOST_SUFFIX: &str = ".spotifycdn.com";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Larger than any cover Spotify serves; a guard, not a quota.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -18,15 +20,29 @@ pub struct Covers {
     dir: Option<PathBuf>,
 }
 
-/// The image id of a cover URL, if it is one we are willing to fetch.
+/// A file name for an image address we are willing to fetch: its path with
+/// everything but letters and digits replaced, prefixed by the host.
 fn image_id(url: &str) -> Option<String> {
-    let url = Url::parse(url).ok()?;
-    if url.scheme() != "https" || url.host_str() != Some(IMAGE_HOST) {
+    // Refused before parsing, which would quietly resolve the dots away.
+    if url.contains("..") {
         return None;
     }
-    let id = url.path().strip_prefix("/image/")?;
-    let plain = !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric());
-    plain.then(|| id.to_string())
+    let url = Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    let allowed = IMAGE_HOSTS.contains(&host)
+        || (host.ends_with(IMAGE_HOST_SUFFIX) && host.starts_with("image-cdn-"));
+    if url.scheme() != "https" || !allowed {
+        return None;
+    }
+    let path = url.path().trim_matches('/');
+    if path.is_empty() || path.len() > 200 || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let name: String = format!("{host}_{path}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    Some(name)
 }
 
 impl Covers {
@@ -41,7 +57,7 @@ impl Covers {
 
     /// The image bytes for `url`, from disk when we have them.
     pub async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        let id = image_id(url).ok_or_else(|| "not a Spotify cover address".to_string())?;
+        let id = image_id(url).ok_or_else(|| "not a Spotify image address".to_string())?;
         let file = self.dir.as_ref().map(|dir| dir.join(&id));
         if let Some(file) = &file
             && let Ok(bytes) = tokio::fs::read(file).await
@@ -76,15 +92,18 @@ mod tests {
     fn only_plain_ids_on_the_image_host_are_accepted() {
         assert_eq!(
             image_id("https://i.scdn.co/image/ab67616d00004851abcdef").as_deref(),
-            Some("ab67616d00004851abcdef")
+            Some("i_scdn_co_image_ab67616d00004851abcdef")
         );
+        assert!(image_id("https://mosaic.scdn.co/300/ab67ab67").is_some());
+        assert!(image_id("https://image-cdn-fa.spotifycdn.com/image/ab67").is_some());
         for refused in [
             "http://i.scdn.co/image/ab67",
             "https://example.com/image/ab67",
             "https://i.scdn.co.evil.test/image/ab67",
             "https://i.scdn.co/image/../../etc/passwd",
-            "https://i.scdn.co/image/",
-            "https://i.scdn.co/other/ab67",
+            "https://i.scdn.co/",
+            "https://evil-spotifycdn.com/image/ab67",
+            "https://x.spotifycdn.com/image/ab67",
             "file:///etc/passwd",
             "nonsense",
         ] {
@@ -96,7 +115,7 @@ mod tests {
     async fn a_kept_image_is_served_without_the_network() {
         let dir = std::env::temp_dir().join(format!("sp-covers-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("abc123"), b"bytes").unwrap();
+        std::fs::write(dir.join("i_scdn_co_image_abc123"), b"bytes").unwrap();
         let covers = Covers::new(Some(dir.clone())).unwrap();
         assert_eq!(
             covers

@@ -93,6 +93,10 @@ pub struct Config {
     pub redirect_port: u16,
     /// Spotify Connect device name passed to Soloist.
     pub device_name: String,
+    /// Loudness normalization Soloist starts with: `off`, `quiet`, `normal`,
+    /// `loud` or `auto`. `None` leaves Soloist's own default. Takes effect
+    /// the next time the daemon is started.
+    pub normalization: Option<String>,
 }
 
 impl Default for Config {
@@ -101,6 +105,7 @@ impl Default for Config {
             client_id: None,
             redirect_port: DEFAULT_REDIRECT_PORT,
             device_name: APP_NAME.to_string(),
+            normalization: None,
         }
     }
 }
@@ -112,6 +117,14 @@ impl Config {
         let config: Self =
             serde_json::from_str(json).map_err(|e| CoreError::InvalidConfig(e.to_string()))?;
         config.validated()
+    }
+
+    /// The values Soloist accepts for `--volume-normalization`.
+    pub const NORMALIZATION_MODES: [&'static str; 5] = ["off", "quiet", "normal", "loud", "auto"];
+
+    /// The file contents for this configuration.
+    pub fn to_json_string(&self) -> Result<String, CoreError> {
+        serde_json::to_string_pretty(self).map_err(|e| CoreError::InvalidConfig(e.to_string()))
     }
 
     /// Applies an explicit client id override (e.g. from `SPOTIFY_CLIENT_ID`),
@@ -136,6 +149,18 @@ impl Config {
                 "device_name must not be empty".into(),
             ));
         }
+        self.normalization = self
+            .normalization
+            .map(|mode| mode.trim().to_lowercase())
+            .filter(|mode| !mode.is_empty());
+        if let Some(mode) = &self.normalization
+            && !Self::NORMALIZATION_MODES.contains(&mode.as_str())
+        {
+            return Err(CoreError::InvalidConfig(format!(
+                "normalization must be one of {}",
+                Self::NORMALIZATION_MODES.join(", ")
+            )));
+        }
         Ok(self)
     }
 }
@@ -143,6 +168,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalization_is_checked_and_survives_a_round_trip() {
+        let config = Config::from_json_str(r#"{"normalization": " Loud "}"#).unwrap();
+        assert_eq!(config.normalization.as_deref(), Some("loud"));
+        let again = Config::from_json_str(&config.to_json_string().unwrap()).unwrap();
+        assert_eq!(again, config);
+        assert!(Config::from_json_str(r#"{"normalization": "deafening"}"#).is_err());
+        assert_eq!(
+            Config::from_json_str(r#"{"normalization": ""}"#)
+                .unwrap()
+                .normalization,
+            None
+        );
+    }
 
     #[test]
     fn defaults() {

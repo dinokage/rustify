@@ -1,0 +1,21 @@
+[package]
+name = "sp-gui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Desktop UI for spotify-rust"
+
+[dependencies]
+sp-core.workspace = true
+sp-app.workspace = true
+sp-os.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+eframe.workspace = true
+image.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

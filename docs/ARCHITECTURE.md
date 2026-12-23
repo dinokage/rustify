@@ -72,6 +72,7 @@ sp-core  ◄── sp-soloist ◄─┐
 | `sp-lyrics` | LRCLIB client (exact lookup, then search) and LRC parser | `sp-core` |
 | `sp-os` | Media keys and the system's Now Playing display through `souvlaki` 0.9.3. macOS only; elsewhere `MediaKeys::start` reports `Unsupported` | `sp-core` |
 | `sp-cli` | Debug harness: `status`, `watch`, playback commands, `queue`, `login`/`logout`, `search`, `raw`, `check`, `devices`, `transfer`, `daemon` | all of the above |
+| `sp-gui` | Desktop UI (`eframe` / `egui` 0.38.1, wgpu). First cut with the same tabs, sidebar and player as the TUI, real cover images, and media keys (§3.9) | `sp-core`, `sp-app`, `sp-os` |
 | `sp-tui` | Terminal UI (`ratatui`, `crossterm`): playlists, search, playlist / album / artist contents, queue, player bar. First cut — no cover art, lyrics or media keys yet (§3.6) | `sp-core`, `sp-app` |
 
 **Boundary rules**
@@ -84,7 +85,6 @@ sp-core  ◄── sp-soloist ◄─┐
 
 | Phase | Crate | Purpose |
 | :--- | :--- | :--- |
-| 4 | `sp-gui` | Desktop UI (`eframe`/`egui`) |
 
 ### Dependencies
 
@@ -102,7 +102,7 @@ In use (versions resolved in `Cargo.lock`):
 | Paths / CLI | `directories` 6, `clap` 4, `webbrowser` 1, `anyhow` 1 (binaries only) | |
 | Terminal UI | `ratatui` 0.30.2, `crossterm` 0.29.0 (`event-stream`) | `sp-tui` only. Keys are read through crossterm's async `EventStream` |
 
-Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one to `[workspace.dependencies]` together with the crate that uses it: `rusqlite` 0.44.0, `ratatui-image` 11.1, `eframe` 0.38.1, `souvlaki` 0.9.3. (They were removed from the manifest because unused workspace dependencies produce a warning on every build.)
+Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one to `[workspace.dependencies]` together with the crate that uses it: `ratatui-image` 11.1. (They were removed from the manifest because unused workspace dependencies produce a warning on every build.)
 
 **Banned:** `rspotify`, `librespot`, OpenSSL / `native-tls`, Electron, Tauri.
 
@@ -330,6 +330,22 @@ Design constraints that follow from §1: several processes will open this databa
 
 ---
 
+### 3.9 `sp-gui` — desktop UI (first cut)
+
+```text
+sp-gui [--config <path>] [--no-spawn] [--no-media-keys] [-v…]
+```
+
+- **Same shape as the TUI:** tabs (Library, Search, Queue, Lyrics, Devices), the folding library sidebar, two-line track rows with the playing track marked, and a player bar with a full-width scrubber, transport, shuffle / repeat and volume. Same colours. It sends the same `AppCommand`s and reads the same `AppState`; none of the core changed for it.
+- **Two modules.** `ui.rs` is `draw(ui, view, state, cover, now) -> Vec<AppCommand>`: one function that draws the window and returns what the input meant, so it runs under `egui_kittest` without a window. `main.rs` owns the runtime, the window, the cover texture and the media keys.
+- **Threads.** The Tokio runtime runs beside `eframe`'s event loop, which keeps the main thread — exactly what the macOS media keys need, so `sp-os` works here without the TUI's pump. A task forwards every state change to `Context::request_repaint`; while something plays the window also repaints every 200 ms for the scrubber, and otherwise it is idle.
+- **Covers** are the real images (the 300-pixel size), fetched through `sp_app::covers`, decoded off the UI thread and uploaded as one texture; a cover that arrives after the track changed is dropped.
+- **Icons are painted** as shapes, not taken from a font, so they cannot turn into missing-glyph boxes. Text falls back to system fonts (`eframe`'s `system_fonts` feature) for scripts and emoji the bundled font lacks. `egui` does not shape complex scripts, so Indic text is expected to be unshaped; not checked.
+- **Accessibility:** rows are painted by hand, so each names itself (title and artist) through `widget_info`; the test harness refuses widgets without a name.
+- **Mouse and keys:** click selects, double-click plays or opens, right-click offers Play / Play from here / Add to queue; the scrubber seeks once when a drag ends. Space, `n` `b`, `←` `→`, `+` `-`, `s`, `r`, `1`–`5`, `/` or Cmd-F for search, Esc to dismiss an error — all ignored while typing in the search field.
+- **Tests:** three, without a GPU: every tab lays out and shows its content; clicks and keys produce the right intents; and (only with `SP_GUI_SHOTS=1`, which needs a GPU) each tab is written to `target/sp-gui-shots/` for a look by eye.
+- **Checked 2026-12-23:** the five rendered tabs were inspected as images; the real binary was started against the running daemon, connected and stayed up for 8 s. Nobody has clicked through the real window yet: playback from it, cover loading, media keys, window resizing and long lists are untested by hand. Linux and Windows builds have not been tried (CI will be the first).
+
 ## 4. Testing Strategy
 
 - **Fixtures first.** Every wire DTO has a deserialization test backed by a file under `fixtures/`, including missing-field and unknown-value variants.
@@ -338,7 +354,7 @@ Design constraints that follow from §1: several processes will open this databa
 - **In-process fakes instead of the real world.** `sp-soloist` tests run a mock WebSocket server and fake `soloist` shell scripts (including one that exits `10`); `sp-auth` tests use an in-memory secret store, a mock token endpoint and an injected clock; `sp-api` tests use a recording mock HTTP server and a fake clock.
 - **No test touches** the network, the OS keychain or a running Soloist.
 - `sp-tui` is tested without a terminal: key handling as plain functions, drawing against ratatui's `TestBackend`.
-- Current totals: about 260 tests across the workspace, a few seconds to run.
+- Current totals: about 265 tests across the workspace, a few seconds to run.
 
 **Known holes:** nothing runs on Linux or Windows; there is no CI; the real keyring backend, real Soloist spawning and every Web API call are untested against the real thing (PRD §6).
 

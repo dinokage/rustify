@@ -5,7 +5,7 @@ Read `PRD.md` and `ARCHITECTURE.md` before proposing structural changes or addin
 ## 1. Repository & Toolchain
 
 - **Project:** `spotify-rust` — virtual Cargo workspace, `resolver = "3"`, `edition = "2024"`, MSRV `1.89`.
-- **State:** these crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-app` (wiring shared by the frontends), `sp-cache`, `sp-lyrics`, `sp-os` (macOS media keys), `sp-cli`, `sp-tui`. Do **not** scaffold the remaining planned crate (`sp-gui`) unless explicitly asked.
+- **State:** these crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-app` (wiring shared by the frontends), `sp-cache`, `sp-lyrics`, `sp-os` (macOS media keys), `sp-cli`, `sp-tui`, `sp-gui` (first cut).
 - **Playback binary:** `soloist` is installed by the user (typically `~/.local/bin/soloist`). It is not part of this repository and must never be committed or redistributed.
 
 ### Commands
@@ -15,6 +15,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p sp-cli -- <subcommand>      # see ARCHITECTURE.md §3.5
 cargo run -p sp-tui                      # see ARCHITECTURE.md §3.6; needs a real terminal
+cargo run -p sp-gui                      # see ARCHITECTURE.md §3.9; opens a window
+SP_GUI_SHOTS=1 cargo test -p sp-gui      # writes each tab to target/sp-gui-shots/*.png (needs a GPU)
 ```
 - All three checks must pass before work is called done; the workspace currently builds with zero warnings — keep it that way.
 - Do **not** run `cargo install --path .` at the root (virtual workspace, no root package).

@@ -709,6 +709,16 @@ pub struct Context {
     pub href: Option<String>,
 }
 
+/// `GET /shows/{id}`: the show with the first page of its episodes (each
+/// without its own `show`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ShowPage {
+    #[serde(flatten)]
+    pub show: Show,
+    #[serde(default)]
+    pub episodes: Option<Page<Episode>>,
+}
+
 /// One entry of `GET /me/tracks` (the user's liked songs).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SavedTrack {

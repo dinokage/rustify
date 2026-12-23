@@ -74,6 +74,12 @@ struct Pending {
     collection: Option<u64>,
     collection_page: Option<u64>,
     devices: Option<u64>,
+    home: Option<u64>,
+    /// Requests whose answers are merged into the state wherever they fit
+    /// (library membership, playlist edits) instead of filling one slot.
+    loose: std::collections::HashSet<u64>,
+    /// URIs whose library membership has been asked about and not answered.
+    checking: std::collections::HashSet<String>,
     lyrics: Option<u64>,
     /// Track the lyrics were last asked for; `None` until a frontend asks.
     lyrics_for: Option<String>,
@@ -206,6 +212,86 @@ impl CoreActor {
                 return self.load_artists();
             }
             AppCommand::OpenLikedSongs => return self.open_liked_songs(),
+            AppCommand::LoadHome => return self.load_home(),
+            AppCommand::SetSaved { uri, saved } => {
+                // Shown at once; a failure is reported and the next check
+                // corrects it.
+                self.state.library.saved.insert(uri.clone(), saved);
+                return self.fire(if saved {
+                    ApiRequestKind::Save { uri }
+                } else {
+                    ApiRequestKind::Unsave { uri }
+                });
+            }
+            AppCommand::CheckSaved { uris } => return self.check_saved(uris),
+            AppCommand::CreatePlaylist { name } => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    self.state.last_error = Some("a playlist needs a name".to_string());
+                    return;
+                }
+                return self.fire(ApiRequestKind::CreatePlaylist { name });
+            }
+            AppCommand::RenamePlaylist { uri, name } => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    self.state.last_error = Some("a playlist needs a name".to_string());
+                    return;
+                }
+                return self.fire(ApiRequestKind::RenamePlaylist { uri, name });
+            }
+            AppCommand::AddToPlaylist { playlist_uri, uris } => {
+                if uris.is_empty() {
+                    return;
+                }
+                return self.fire(ApiRequestKind::AddToPlaylist {
+                    playlist: playlist_uri,
+                    uris,
+                });
+            }
+            AppCommand::RemoveFromPlaylist { playlist_uri, uris } => {
+                if uris.is_empty() {
+                    return;
+                }
+                // Shown at once in the open playlist.
+                if let Load::Ready(open) = &mut self.state.library.collection
+                    && open.uri == playlist_uri
+                {
+                    open.items.retain(|item| !uris.contains(&item.uri));
+                }
+                return self.fire(ApiRequestKind::RemoveFromPlaylist {
+                    playlist: playlist_uri,
+                    uris,
+                });
+            }
+            AppCommand::MovePlaylistItem {
+                playlist_uri,
+                from,
+                to,
+            } => {
+                if from == to {
+                    return;
+                }
+                if let Load::Ready(open) = &mut self.state.library.collection
+                    && open.uri == playlist_uri
+                {
+                    let (from, to) = (from as usize, to as usize);
+                    if from >= open.items.len() || to >= open.items.len() {
+                        return;
+                    }
+                    let item = open.items.remove(from);
+                    open.items.insert(to, item);
+                }
+                return self.fire(ApiRequestKind::MovePlaylistItem {
+                    playlist: playlist_uri,
+                    from,
+                    to,
+                });
+            }
+            AppCommand::DeletePlaylist { uri } => {
+                self.state.library.saved.insert(uri.clone(), false);
+                return self.fire(ApiRequestKind::DeletePlaylist { uri });
+            }
             AppCommand::LoadLyrics => {
                 self.pending.lyrics_for = Some(String::new());
                 return self.refresh_lyrics();
@@ -329,6 +415,15 @@ impl CoreActor {
             | AppCommand::LoadDevices
             | AppCommand::LoadLibrary
             | AppCommand::OpenLikedSongs
+            | AppCommand::LoadHome
+            | AppCommand::SetSaved { .. }
+            | AppCommand::CheckSaved { .. }
+            | AppCommand::CreatePlaylist { .. }
+            | AppCommand::RenamePlaylist { .. }
+            | AppCommand::AddToPlaylist { .. }
+            | AppCommand::RemoveFromPlaylist { .. }
+            | AppCommand::MovePlaylistItem { .. }
+            | AppCommand::DeletePlaylist { .. }
             | AppCommand::LoadLyrics
             | AppCommand::PlayThenQueue { .. }
             | AppCommand::QueueAll { .. }
@@ -340,6 +435,8 @@ impl CoreActor {
 /// How many tracks `PlayThenQueue` queues behind the one it plays.
 const PLAY_THEN_QUEUE_MAX: usize = 50;
 const QUEUE_ALL_MAX: usize = 100;
+/// URIs one `CheckSaved` asks about (three Web API requests at most).
+const CHECK_SAVED_MAX: usize = 120;
 const NO_API: &str = "the Web API is not available";
 
 // Web API intents. Nothing here waits: a request is queued for the backend
@@ -488,6 +585,77 @@ impl CoreActor {
         }
     }
 
+    /// Sends a request whose answer is merged in wherever it fits; a failure
+    /// to send, or of the request, becomes `last_error`.
+    fn fire(&mut self, kind: ApiRequestKind) {
+        match self.request(kind) {
+            Ok(id) => {
+                self.pending.loose.insert(id);
+            }
+            Err(message) => self.state.last_error = Some(message),
+        }
+    }
+
+    fn load_home(&mut self) {
+        match self.request(ApiRequestKind::Home) {
+            Ok(id) => {
+                self.pending.home = Some(id);
+                if self.state.library.home.ready().is_none() {
+                    self.state.library.home = Load::Loading;
+                }
+            }
+            Err(message) => self.state.library.home = Load::Failed(message),
+        }
+    }
+
+    /// Asks about the URIs whose membership is neither known nor on its way.
+    fn check_saved(&mut self, uris: Vec<String>) {
+        let unknown: Vec<String> = uris
+            .into_iter()
+            .filter(|uri| {
+                !self.state.library.saved.contains_key(uri) && !self.pending.checking.contains(uri)
+            })
+            .take(CHECK_SAVED_MAX)
+            .collect();
+        if unknown.is_empty() {
+            return;
+        }
+        match self.request(ApiRequestKind::Contains {
+            uris: unknown.clone(),
+        }) {
+            Ok(id) => {
+                self.pending.loose.insert(id);
+                self.pending.checking.extend(unknown);
+            }
+            // Not worth an error message: hearts simply stay unknown.
+            Err(message) => debug!(%message, "could not check the library"),
+        }
+    }
+
+    /// Re-reads what a playlist edit changed, keeping what is on screen until
+    /// the fresh copy arrives.
+    fn after_edit(&mut self, playlist: Option<String>, playlists: bool) {
+        if playlists {
+            self.load_playlists();
+        }
+        let open = self
+            .state
+            .library
+            .collection
+            .ready()
+            .map(|collection| collection.uri.clone());
+        if let (Some(changed), Some(open)) = (playlist, open)
+            && changed == open
+            && let Ok(id) = self.request(ApiRequestKind::Collection {
+                uri: open,
+                offset: 0,
+            })
+        {
+            self.pending.collection = Some(id);
+            self.pending.collection_page = None;
+        }
+    }
+
     /// Both device requests are answered with the device list.
     fn devices(&mut self, kind: ApiRequestKind) {
         match self.request(kind) {
@@ -511,7 +679,10 @@ impl CoreActor {
             .parse::<SpotifyUri>()
             .map_err(|e: crate::CoreError| e.to_string())
             .and_then(|uri| match uri.kind() {
-                EntityKind::Playlist | EntityKind::Album | EntityKind::Artist => Ok(uri),
+                EntityKind::Playlist
+                | EntityKind::Album
+                | EntityKind::Artist
+                | EntityKind::Show => Ok(uri),
                 kind => Err(format!("a {} cannot be opened", kind.as_str())),
             })
             .and_then(|uri| {
@@ -621,6 +792,34 @@ impl CoreActor {
                 Ok(_) => Load::Failed(MISMATCH.to_string()),
                 Err(failure) => Load::Failed(failure.message),
             };
+        } else if self.pending.home == Some(id) {
+            if !cached {
+                self.pending.home = None;
+            }
+            library.home = match result {
+                Ok(ApiData::Home(home)) => Load::Ready(home),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.loose.remove(&id) {
+            match result {
+                Ok(ApiData::Saved(answers)) => {
+                    for (uri, saved) in answers {
+                        self.pending.checking.remove(&uri);
+                        library.saved.insert(uri, saved);
+                    }
+                }
+                Ok(ApiData::Changed {
+                    playlist,
+                    playlists,
+                }) => self.after_edit(playlist, playlists),
+                Ok(_) => self.state.last_error = Some(MISMATCH.to_string()),
+                Err(failure) => {
+                    // Whatever was being checked may be asked about again.
+                    self.pending.checking.clear();
+                    self.state.last_error = Some(failure.message);
+                }
+            }
         } else if self.pending.lyrics == Some(id) {
             self.pending.lyrics = None;
             library.lyrics = match result {
@@ -649,6 +848,12 @@ impl CoreActor {
             library.collection = match result {
                 Ok(ApiData::Collection(mut collection)) => {
                     collection.loading_more = false;
+                    if collection.uri == LIKED_SONGS_URI {
+                        // Being in the liked songs is being saved.
+                        for item in &collection.items {
+                            library.saved.insert(item.uri.clone(), true);
+                        }
+                    }
                     Load::Ready(collection)
                 }
                 Ok(_) => Load::Failed(MISMATCH.to_string()),
@@ -1381,6 +1586,179 @@ mod tests {
         assert_eq!(
             next_request(&mut requests).await.kind,
             ApiRequestKind::LikedSongs { offset: 50 }
+        );
+    }
+
+    #[tokio::test]
+    async fn hearts_are_optimistic_and_checks_ask_only_about_the_unknown() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        let track = |n: u32| format!("spotify:track:{n:022}");
+        h.handle
+            .send(AppCommand::SetSaved {
+                uri: track(1),
+                saved: true,
+            })
+            .await;
+        let save = next_request(&mut requests).await;
+        assert_eq!(save.kind, ApiRequestKind::Save { uri: track(1) });
+        // Shown before the server has answered.
+        let state = h.wait_for(|s| !s.library.saved.is_empty()).await;
+        assert_eq!(state.library.saved.get(&track(1)), Some(&true));
+
+        // Known URIs, and ones already being asked about, are left out.
+        let check = |uris: Vec<String>| AppCommand::CheckSaved { uris };
+        h.handle
+            .send(check(vec![track(1), track(2), track(3)]))
+            .await;
+        let first = next_request(&mut requests).await;
+        assert_eq!(
+            first.kind,
+            ApiRequestKind::Contains {
+                uris: vec![track(2), track(3)]
+            }
+        );
+        h.handle.send(check(vec![track(2), track(4)])).await;
+        let second = next_request(&mut requests).await;
+        assert_eq!(
+            second.kind,
+            ApiRequestKind::Contains {
+                uris: vec![track(4)]
+            }
+        );
+        responses
+            .send(ApiResponse {
+                id: first.id,
+                result: Ok(ApiData::Saved(vec![(track(2), true), (track(3), false)])),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.library.saved.len() == 3).await;
+        assert_eq!(state.library.saved.get(&track(3)), Some(&false));
+
+        // A failed save is reported.
+        responses
+            .send(ApiResponse {
+                id: save.id,
+                result: Err(crate::ApiFailure {
+                    message: "could not save".into(),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.last_error.is_some()).await;
+        assert_eq!(state.last_error.as_deref(), Some("could not save"));
+    }
+
+    #[tokio::test]
+    async fn playlist_edits_show_at_once_and_refresh_what_they_changed() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        let uri = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+        h.handle
+            .send(AppCommand::OpenCollection { uri: uri.into() })
+            .await;
+        let open = next_request(&mut requests).await;
+        let playlist = |uris: &[&str]| crate::Collection {
+            uri: uri.into(),
+            kind: EntityKind::Playlist,
+            items: uris.iter().map(|u| item(u)).collect(),
+            ..Default::default()
+        };
+        responses
+            .send(ApiResponse {
+                id: open.id,
+                result: Ok(ApiData::Collection(playlist(&["a", "b", "c"]))),
+            })
+            .await
+            .unwrap();
+        h.wait_for(|s| s.library.collection.ready().is_some()).await;
+        let order = |s: &AppState| -> Vec<String> {
+            s.library
+                .collection
+                .ready()
+                .map(|c| c.items.iter().map(|i| i.uri.clone()).collect())
+                .unwrap_or_default()
+        };
+
+        // Moving the first entry to the end shows before the server answers.
+        h.handle
+            .send(AppCommand::MovePlaylistItem {
+                playlist_uri: uri.into(),
+                from: 0,
+                to: 2,
+            })
+            .await;
+        let moved = next_request(&mut requests).await;
+        assert_eq!(
+            moved.kind,
+            ApiRequestKind::MovePlaylistItem {
+                playlist: uri.into(),
+                from: 0,
+                to: 2
+            }
+        );
+        let state = h.wait_for(|s| order(s) == ["b", "c", "a"]).await;
+        assert_eq!(order(&state), ["b", "c", "a"]);
+
+        // So does a removal. Its answer re-reads the open playlist.
+        h.handle
+            .send(AppCommand::RemoveFromPlaylist {
+                playlist_uri: uri.into(),
+                uris: vec!["c".into()],
+            })
+            .await;
+        let removed = next_request(&mut requests).await;
+        h.wait_for(|s| order(s) == ["b", "a"]).await;
+        responses
+            .send(ApiResponse {
+                id: removed.id,
+                result: Ok(ApiData::Changed {
+                    playlist: Some(uri.into()),
+                    playlists: false,
+                }),
+            })
+            .await
+            .unwrap();
+        let refresh = next_request(&mut requests).await;
+        assert_eq!(
+            refresh.kind,
+            ApiRequestKind::Collection {
+                uri: uri.into(),
+                offset: 0
+            }
+        );
+        // The list stays on screen while the fresh copy is on its way.
+        assert!(h.handle.snapshot().library.collection.ready().is_some());
+
+        // Creating a playlist re-reads the list of playlists; a blank name
+        // is refused without a request.
+        h.handle
+            .send(AppCommand::CreatePlaylist { name: "  ".into() })
+            .await;
+        h.wait_for(|s| s.last_error.is_some()).await;
+        h.handle
+            .send(AppCommand::CreatePlaylist {
+                name: " Mix ".into(),
+            })
+            .await;
+        let create = next_request(&mut requests).await;
+        assert_eq!(
+            create.kind,
+            ApiRequestKind::CreatePlaylist { name: "Mix".into() }
+        );
+        responses
+            .send(ApiResponse {
+                id: create.id,
+                result: Ok(ApiData::Changed {
+                    playlist: None,
+                    playlists: true,
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            next_request(&mut requests).await.kind,
+            ApiRequestKind::Playlists
         );
     }
 

@@ -19,8 +19,8 @@ use crate::error::{
 use crate::library::{LIBRARY_MAX_URIS, chunk_uris};
 use crate::models::{
     Album, AlbumGroup, Artist, CursorPage, Device, DevicesResponse, FollowedArtistsResponse, Page,
-    PlayHistory, Playlist, PlaylistEntry, SavedAlbum, SavedTrack, SearchResults, SnapshotResponse,
-    Track, User,
+    PlayHistory, Playlist, PlaylistEntry, SavedAlbum, SavedTrack, SearchResults, ShowPage,
+    SnapshotResponse, Track, User,
 };
 use crate::token::TokenSource;
 
@@ -543,6 +543,12 @@ impl<T: TokenSource> ApiClient<T> {
         }
         self.get_json(&format!("/artists/{id}/albums"), &params)
             .await
+    }
+
+    /// `GET /shows/{id}` (embeds the first page of `episodes`).
+    pub async fn show(&self, show: &str) -> Result<ShowPage, ApiError> {
+        let id = entity_id(EntityKind::Show, show)?;
+        self.get_json(&format!("/shows/{id}"), &[]).await
     }
 
     /// `GET /tracks/{id}`.

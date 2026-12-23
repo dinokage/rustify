@@ -817,6 +817,7 @@ pub(crate) mod tests {
             detail: "someone".into(),
             album: Some("an album".into()),
             duration_ms: Some(61_000),
+            ..Default::default()
         }
     }
 
@@ -834,6 +835,7 @@ pub(crate) mod tests {
             albums: vec![item(EntityKind::Album, "al")],
             artists: vec![item(EntityKind::Artist, "ar")],
             playlists: vec![item(EntityKind::Playlist, "pl")],
+            ..Default::default()
         });
         state.library.collection = Load::Ready(Collection {
             uri: "spotify:playlist:open".into(),

@@ -36,6 +36,7 @@ fn cache_key(kind: &ApiRequestKind) -> Option<String> {
         ApiRequestKind::SavedAlbums => Some("saved_albums".into()),
         ApiRequestKind::FollowedArtists => Some("followed_artists".into()),
         ApiRequestKind::LikedSongs { offset: 0 } => Some("liked_songs".into()),
+        ApiRequestKind::Home => Some("home".into()),
         ApiRequestKind::Collection { uri, offset: 0 } => Some(format!("collection:{uri}")),
         ApiRequestKind::Lyrics { track_uri, .. } => Some(format!("lyrics:{track_uri}")),
         _ => None,

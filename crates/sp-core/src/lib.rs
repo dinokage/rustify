@@ -25,7 +25,7 @@ pub use config::{APP_NAME, Config, now_unix_ms};
 pub use error::CoreError;
 pub use event::PlayerEvent;
 pub use library::{
-    ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, ConnectDevice,
+    ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, ConnectDevice, Home,
     LIKED_SONGS_URI, Library, Load, LyricLine, Lyrics, MediaItem, SearchResults,
 };
 pub use model::{

@@ -81,6 +81,53 @@ pub async fn load_config(path: Option<PathBuf>) -> Result<Config, AppError> {
     Ok(config.with_client_id_override(client_id))
 }
 
+/// Writes the configuration to `config.json` (the default location unless
+/// `path` is given), keeping keys this version does not know. The client id
+/// is written only if the file already had one: one that came from the
+/// environment or a `.env` file stays there.
+pub async fn save_config(config: &Config, path: Option<PathBuf>) -> Result<(), AppError> {
+    let path = match path {
+        Some(path) => path,
+        None => sp_core::config::config_file()?,
+    };
+    let shown = path.display().to_string();
+    let io = |source| AppError::ReadConfig {
+        path: shown.clone(),
+        source,
+    };
+    let mut document = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({})),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(source) => return Err(io(source)),
+    };
+    let had_client_id = document.get("client_id").is_some_and(|v| !v.is_null());
+    let ours = serde_json::to_value(config)
+        .map_err(|e| AppError::Core(CoreError::InvalidConfig(e.to_string())))?;
+    if let (Some(target), Some(ours)) = (document.as_object_mut(), ours.as_object()) {
+        for (key, value) in ours {
+            if key == "client_id" && !had_client_id {
+                continue;
+            }
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(io)?;
+    }
+    let text = serde_json::to_string_pretty(&document)
+        .map_err(|e| AppError::Core(CoreError::InvalidConfig(e.to_string())))?;
+    tokio::fs::write(
+        &path,
+        text + "
+",
+    )
+    .await
+    .map_err(io)
+}
+
 /// The OAuth session manager (real OS keyring; not touched until first use).
 pub fn auth_manager(config: &Config) -> Result<AuthManager, AppError> {
     let auth_config = AuthConfig::from_config(config).map_err(|error| match error {
@@ -175,6 +222,11 @@ pub fn start(config: &Config, options: StartOptions) -> App {
         // output needs somewhere to go.
         log_file: sp_core::config::soloist_log_file().ok(),
         volume_file: sp_core::config::volume_file().ok(),
+        extra_args: config
+            .normalization
+            .iter()
+            .flat_map(|mode| ["--volume-normalization".to_string(), mode.clone()])
+            .collect(),
         ..SoloistConfig::default()
     });
     let (mut actor, core) = CoreActor::new(soloist.events, soloist.commands);
@@ -194,5 +246,37 @@ pub fn start(config: &Config, options: StartOptions) -> App {
         state,
         raw_frames,
         web_api_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn saving_keeps_unknown_keys_and_does_not_leak_the_client_id() {
+        let dir = std::env::temp_dir().join(format!("sp-app-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"device_name": "old", "future_key": 7}"#).unwrap();
+        let config = Config {
+            client_id: Some("from-the-environment".into()),
+            device_name: "new".into(),
+            normalization: Some("loud".into()),
+            ..Config::default()
+        };
+        save_config(&config, Some(path.clone())).await.unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"future_key\": 7"), "{text}");
+        assert!(text.contains("\"device_name\": \"new\""), "{text}");
+        assert!(text.contains("\"normalization\": \"loud\""), "{text}");
+        assert!(!text.contains("from-the-environment"), "{text}");
+
+        // A file that already names a client id keeps having one.
+        std::fs::write(&path, r#"{"client_id": "in-the-file"}"#).unwrap();
+        save_config(&config, Some(path.clone())).await.unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("from-the-environment"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
