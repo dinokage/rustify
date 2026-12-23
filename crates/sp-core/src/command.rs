@@ -51,6 +51,18 @@ pub enum AppCommand {
     Activate,
     /// Give up active-device status.
     Deactivate,
+    /// Search the catalog; an empty query clears the results.
+    Search {
+        query: String,
+    },
+    /// Fetch the user's playlists.
+    LoadPlaylists,
+    /// Open a playlist, album or artist (URI or `open.spotify.com` link).
+    OpenCollection {
+        uri: String,
+    },
+    /// Fetch the next page of the open collection, if there is one.
+    LoadMoreCollection,
     /// Dismiss `AppState::last_error`.
     ClearError,
     /// Stop the core actor.

@@ -1,6 +1,6 @@
 # Product Requirements Document — `spotify-rust`
 
-- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; login, token refresh and the read endpoints and the playlist and library writes of the Web API client work against Spotify (`sp-cli check`, `sp-cli check --write`, 2026-12-23), as does playback transfer between the Soloist device and the desktop client (`sp-cli transfer`).
+- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; login, token refresh and the read endpoints and the playlist and library writes of the Web API client work against Spotify (`sp-cli check`, `sp-cli check --write`, 2026-12-23), as does playback transfer between the Soloist device and the desktop client (`sp-cli transfer`). A first cut of the terminal UI (`sp-tui`) runs on top of it.
 - **Scope:** Personal, non-commercial Spotify client on the Web API **Personal tier** (the app owner plus up to five other users added in User Management).
 - **Targets:** macOS 13+ (Apple Silicon), Linux (`x86_64`, `aarch64`; PipeWire recommended), Windows (`x86_64`). These are exactly the platforms Soloist ships for; Intel Macs are not supported by Soloist. Development and all live testing so far happened on macOS/arm64 only.
 - **Last aligned with Spotify's published docs:** 2026-12-23 (sources in `ARCHITECTURE.md` §7).
@@ -58,7 +58,7 @@ The official Spotify desktop app runs on Electron/Chromium and consumes excessiv
 
 ### 3.2 Catalog, Library & Playlists (via the Personal-tier Web API)
 
-All of the following exist as typed client methods with offline tests; **none has been run against Spotify yet**, and only `search` and `raw` are reachable from the CLI. Wiring them into the core/state is Phase 2.
+All of the following exist as typed client methods with offline tests and have been run against Spotify (2026-12-23, see `ARCHITECTURE.md` §6 G5). Search, the user's playlists and playlist / album / artist contents are wired into the core and shown by `sp-tui`; the rest is reachable only through `sp-cli` so far.
 
 - Unified search (`GET /search`, `best_match=true`, at most 10 results per type per request) across tracks, albums, artists, playlists, shows, episodes and audiobooks.
 - Album, artist and track views using the fields available to Personal apps (`album_group`, `label`, `external_ids`, `available_markets`, cover art). No popularity or follower counts.
@@ -69,7 +69,7 @@ All of the following exist as typed client methods with offline tests; **none ha
 
 ### 3.3 Local-First Enhancements (Should Have — Phases 2–3)
 
-> The original document stopped mid-sentence here. The list below is reconstructed from `ARCHITECTURE.md` (§3.4 cache schema and the planned crates) and should be confirmed by the author.
+> The original document stopped mid-sentence here. The list below is reconstructed from `ARCHITECTURE.md` (§3.7 cache schema and the planned crates) and should be confirmed by the author.
 
 - Instant offline browsing and full-text search of the cached library and playlists (SQLite FTS5).
 - Incremental playlist sync that skips playlists whose `snapshot_id` is unchanged.
@@ -96,8 +96,8 @@ All of the following exist as typed client methods with offline tests; **none ha
 | Phase | Deliverable | State |
 | :--- | :--- | :--- |
 | 1 | `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-cli` | Done; Web API reads and playlist/library writes verified live |
-| 2 | Close the Phase 1 gaps in `ARCHITECTURE.md` §6, then `sp-cache` and Web API integration in the core (search/library/playlists in `AppState`) | Not started |
-| 3 | `sp-tui`, with `sp-lyrics` and `sp-os` | Not started |
+| 2 | Close the Phase 1 gaps in `ARCHITECTURE.md` §6, then `sp-cache` and Web API integration in the core (search/library/playlists in `AppState`) | Partly: search, playlists and collection contents are in the core (2026-12-23); `sp-cache`, library and playlist-editing intents are not started |
+| 3 | `sp-tui`, with `sp-lyrics` and `sp-os` | `sp-tui` first cut works against the real daemon and Web API (2026-12-23): playlists, search, contents, queue, player bar. No cover art, lyrics or media keys; `sp-lyrics` and `sp-os` not started |
 | 4 | `sp-gui` | Not started |
 
 ## 6. Phase 1 Exit Criteria

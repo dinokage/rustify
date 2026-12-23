@@ -2,31 +2,17 @@
 
 use anyhow::{Context, Result, bail};
 use sp_api::{ApiClient, ApiError, TokenError};
-use sp_auth::{AuthConfig, AuthError, AuthManager};
+use sp_auth::{AuthError, AuthManager};
 use sp_core::{Config, EntityKind};
 
 use crate::render;
 
 fn auth_manager(config: &Config) -> Result<AuthManager> {
-    let auth_config = AuthConfig::from_config(config).map_err(|error| match error {
-        AuthError::MissingClientId => anyhow::anyhow!(
-            "no Spotify client id configured — set {} (environment or .env) or add {{\"client_id\": \"...\"}} to {}",
-            sp_core::config::CLIENT_ID_ENV,
-            sp_core::config::config_file()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "config.json".into()),
-        ),
-        other => other.into(),
-    })?;
-    Ok(AuthManager::new(auth_config)?)
+    Ok(sp_app::auth_manager(config)?)
 }
 
 fn api_client(config: &Config) -> Result<ApiClient<AuthManager>> {
-    let client = ApiClient::new(auth_manager(config)?)?;
-    Ok(match sp_core::config::quota_cooldown_file() {
-        Ok(path) => client.with_cooldown_file(path),
-        Err(_) => client,
-    })
+    Ok(sp_app::api_client(config)?)
 }
 
 /// One-line Web API session summary for `status`; never fails.

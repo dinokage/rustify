@@ -4,7 +4,6 @@
 //! renders `AppState` snapshots, and calls `sp-auth` / `sp-api` for the
 //! Web API debugging commands.
 
-mod dotenv;
 mod render;
 mod session;
 mod webapi;
@@ -173,32 +172,8 @@ fn init_logging(verbosity: u8) {
         .init();
 }
 
-/// Loads `config.json` (if present), then applies `SPOTIFY_CLIENT_ID`: the
-/// process environment wins, then `./.env`, then `<config_dir>/.env`.
-async fn load_config(path: Option<std::path::PathBuf>) -> Result<Config> {
-    let explicit = path.is_some();
-    let path = match path {
-        Some(path) => path,
-        None => sp_core::config::config_file()?,
-    };
-    let config = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => {
-            Config::from_json_str(&text).with_context(|| format!("in {}", path.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Config::default(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let key = sp_core::config::CLIENT_ID_ENV;
-    let from_env = std::env::var(key).ok().filter(|v| !v.trim().is_empty());
-    let client_id = match from_env {
-        Some(value) => Some(value),
-        None => dotenv::find(key, sp_core::config::config_dir().ok().as_deref()).await,
-    };
-    Ok(config.with_client_id_override(client_id))
-}
-
 async fn run(cli: Cli) -> Result<()> {
-    let config = load_config(cli.config).await?;
+    let config = sp_app::load_config(cli.config).await?;
     match cli.command {
         Command::Status => status(&config).await,
         Command::Watch { raw, json, once } => watch(&config, raw, json, once).await,

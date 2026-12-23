@@ -17,12 +17,14 @@
 
 #[cfg(feature = "sp-auth")]
 mod auth_bridge;
+pub mod backend;
 mod client;
 mod error;
 mod library;
 pub mod models;
 mod token;
 
+pub use backend::ApiBackend;
 pub use client::{
     ApiClient, DEFAULT_BASE_URL, NewPlaylist, PLAYLIST_ITEMS_MAX_URIS, PlaylistDetails,
     SEARCH_MAX_LIMIT, TimeRange,

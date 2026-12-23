@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::PlayerEvent;
+use crate::library::Library;
 use crate::model::{Playback, Queue};
 
 /// Lifecycle of the Soloist playback daemon as seen by the supervisor.
@@ -72,6 +73,8 @@ pub struct AppState {
     /// `position_sync`.
     pub pending_seek_ms: Option<u64>,
     pub auth: AuthState,
+    /// Search results, playlists and the open collection (Web API).
+    pub library: Library,
     /// Most recent backend / validation error, until cleared.
     pub last_error: Option<String>,
     /// Number of commands the backend has acknowledged (`command_result`).

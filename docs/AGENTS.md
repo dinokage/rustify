@@ -5,7 +5,7 @@ Read `PRD.md` and `ARCHITECTURE.md` before proposing structural changes or addin
 ## 1. Repository & Toolchain
 
 - **Project:** `spotify-rust` — virtual Cargo workspace, `resolver = "3"`, `edition = "2024"`, MSRV `1.89`.
-- **State:** Phase 1 crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-cli`. Do **not** scaffold later-phase crates (`sp-cache`, `sp-lyrics`, `sp-os`, `sp-tui`, `sp-gui`) unless explicitly asked.
+- **State:** these crates exist and are tested offline: `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-app` (wiring shared by the frontends), `sp-cli`, `sp-tui` (first cut). Do **not** scaffold the remaining planned crates (`sp-cache`, `sp-lyrics`, `sp-os`, `sp-gui`) unless explicitly asked.
 - **Playback binary:** `soloist` is installed by the user (typically `~/.local/bin/soloist`). It is not part of this repository and must never be committed or redistributed.
 
 ### Commands
@@ -14,6 +14,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p sp-cli -- <subcommand>      # see ARCHITECTURE.md §3.5
+cargo run -p sp-tui                      # see ARCHITECTURE.md §3.6; needs a real terminal
 ```
 - All three checks must pass before work is called done; the workspace currently builds with zero warnings — keep it that way.
 - Do **not** run `cargo install --path .` at the root (virtual workspace, no root package).
@@ -26,16 +27,18 @@ The user usually has Soloist running and is listening to music.
 - Do **not** send playback-changing commands (`play`, `pause`, `next`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`, `deactivate`), start, or stop the daemon unless asked.
 - To learn what `soloist ctl` sends without side effects, point it at a throwaway listener: `soloist ctl -w 127.0.0.1:<port> <command>`.
 - Never touch the OS keychain from tests or exploratory runs.
+- On macOS every rebuilt `sp-cli` / `sp-tui` binary makes the Keychain ask the user again before the login session can be read; a Web API command that hangs right after a rebuild is waiting on that dialog, which only the user can answer.
+- To drive `sp-tui` without a human, run it in a detached `tmux` session (`tmux new-session -d -x 150 -y 36 …`, `send-keys`, `capture-pane -p`). It starts Soloist unless given `--no-spawn`.
 
 ---
 
 ## 2. Architectural Boundaries
 
-1. **Crate DAG:** `sp-core` ← `sp-soloist`; `sp-core` ← `sp-auth` ← `sp-api`; everything ← frontends.
+1. **Crate DAG:** `sp-core` ← `sp-soloist`; `sp-core` ← `sp-auth` ← `sp-api`; all four ← `sp-app` ← frontends. `sp-tui` depends on `sp-core` and `sp-app` only.
 2. **`sp-core` is the pure layer.** Allowed: `tokio` channels/`select!`, `serde`, `thiserror`, `tracing`, `directories`. Forbidden: `reqwest`, `tokio-tungstenite`, `keyring`, `rusqlite`, any UI crate, and any socket or file I/O.
 3. **Wire formats live with their backend:** Soloist JSON in `sp-soloist::protocol`, Web API JSON in `sp-api::models`. `sp-core` models are flattened and backend-agnostic. Never add a wire DTO to `sp-core`.
 4. **The `CoreActor` never awaits slow work.** Anything slower than a channel send (HTTP, SQLite, image decoding) runs in its own task and reports back as an event.
-5. **Frontends are dumb views.** No URI parsing, repeat-mode translation, toggling/clamping logic, retry/quota handling or WebSocket framing in `sp-cli`, `sp-tui` or `sp-gui`. They send `AppCommand`s and render `AppState`. (`sp-cli` calling `sp-api` directly for `search`/`raw` is a debug-tool exception, not a pattern.)
+5. **Frontends are dumb views.** No URI parsing, repeat-mode translation, toggling/clamping logic, retry/quota handling or WebSocket framing in `sp-cli`, `sp-tui` or `sp-gui`. They send `AppCommand`s and render `AppState`. (`sp-cli` calling `sp-api` directly for `search`/`raw`/`check`/`transfer` is a debug-tool exception, not a pattern.) Web API data reaches a frontend through `AppState.library`; a new kind of data means a new intent and `ApiRequestKind`, not a client call in the frontend.
 6. **Each frontend process has its own core.** Cross-process sharing happens only through the Soloist daemon, the OS keyring and (later) SQLite — design for concurrent processes.
 7. **Banned libraries:** `rspotify`, `librespot`, OpenSSL / `native-tls`, Electron, Tauri.
 8. **No blocking on async workers or UI loops:** use `tokio::task::spawn_blocking` for keyring, SQLite, file and image work.

@@ -338,14 +338,21 @@ impl Supervisor {
             Arc::clone(&self.volume),
         );
         let mut save_tick = tokio::time::interval(VOLUME_SAVE_INTERVAL);
-        // Soloist pushes auth_state / playback_state by itself; the queue must be asked for.
-        for frame in encode_command(&PlayerCommand::GetQueue { limit: 0 }) {
-            if !session.send(frame).await {
-                return Flow::Retry("soloist writer stopped".to_string());
-            }
-        }
+        // Soloist pushes auth_state / playback_state by itself; the queue must
+        // be asked for, and only once it is logged in: a daemon that has just
+        // started rejects commands until it has restored its session.
+        let mut queue_requested = false;
+        let login = session.login_signal();
         loop {
             tokio::select! {
+                () = login.notified(), if !queue_requested => {
+                    queue_requested = true;
+                    for frame in encode_command(&PlayerCommand::GetQueue { limit: 0 }) {
+                        if !session.send(frame).await {
+                            return Flow::Retry("soloist writer stopped".to_string());
+                        }
+                    }
+                }
                 _ = save_tick.tick() => self.persist_volume().await,
                 command = self.commands.recv() => match command {
                     None => {

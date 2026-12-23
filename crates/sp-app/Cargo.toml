@@ -1,0 +1,15 @@
+[package]
+name = "sp-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Composition root shared by the frontends: configuration and backend wiring"
+
+[dependencies]
+sp-core.workspace = true
+sp-soloist.workspace = true
+sp-auth.workspace = true
+sp-api.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -14,6 +14,7 @@ pub mod command;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod library;
 pub mod model;
 pub mod state;
 pub mod uri;
@@ -23,6 +24,10 @@ pub use command::{AppCommand, PlayerCommand};
 pub use config::{APP_NAME, Config, now_unix_ms};
 pub use error::CoreError;
 pub use event::PlayerEvent;
+pub use library::{
+    ApiData, ApiFailure, ApiRequest, ApiRequestKind, ApiResponse, Collection, Library, Load,
+    MediaItem, SearchResults,
+};
 pub use model::{
     AudioQuality, AudioQualityTier, AvailableActions, CoverImage, CoverSize, EntityKind, EntityRef,
     Playback, PlaybackOptions, PlaybackStatus, PositionAnchor, Queue, QueueItem, RepeatMode, Track,

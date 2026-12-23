@@ -12,6 +12,8 @@ use tracing::{debug, warn};
 use crate::command::{AppCommand, PlayerCommand};
 use crate::config::now_unix_ms;
 use crate::event::PlayerEvent;
+use crate::library::{ApiData, ApiRequest, ApiRequestKind, ApiResponse, Load};
+use crate::model::EntityKind;
 use crate::state::{AppState, AuthState, SoloistStatus};
 use crate::uri::SpotifyUri;
 
@@ -55,6 +57,27 @@ pub struct CoreActor {
     state_tx: watch::Sender<Arc<AppState>>,
     state: AppState,
     clock: fn() -> u64,
+    api_requests: Option<mpsc::Sender<ApiRequest>>,
+    api_responses: Option<mpsc::Receiver<ApiResponse>>,
+    next_request_id: u64,
+    pending: Pending,
+}
+
+/// Ids of the Web API requests whose answers are still wanted. An answer
+/// carrying any other id belongs to a superseded request and is dropped.
+#[derive(Debug, Default)]
+struct Pending {
+    search: Option<u64>,
+    playlists: Option<u64>,
+    collection: Option<u64>,
+    collection_page: Option<u64>,
+}
+
+async fn next_response(responses: &mut Option<mpsc::Receiver<ApiResponse>>) -> Option<ApiResponse> {
+    match responses {
+        Some(responses) => responses.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 impl CoreActor {
@@ -73,6 +96,10 @@ impl CoreActor {
             state_tx,
             state,
             clock: now_unix_ms,
+            api_requests: None,
+            api_responses: None,
+            next_request_id: 0,
+            pending: Pending::default(),
         };
         (
             actor,
@@ -87,6 +114,19 @@ impl CoreActor {
     pub fn with_auth_state(mut self, auth: AuthState) -> Self {
         self.state.auth = auth;
         self.publish();
+        self
+    }
+
+    /// Connects the Web API backend: requests go out on one channel and
+    /// their answers come back on the other. Without it, library intents
+    /// fail with a message instead of doing nothing.
+    pub fn with_api(
+        mut self,
+        requests: mpsc::Sender<ApiRequest>,
+        responses: mpsc::Receiver<ApiResponse>,
+    ) -> Self {
+        self.api_requests = Some(requests);
+        self.api_responses = Some(responses);
         self
     }
 
@@ -115,6 +155,13 @@ impl CoreActor {
                         }
                     }
                 },
+                response = next_response(&mut self.api_responses) => match response {
+                    Some(response) => self.handle_response(response),
+                    None => {
+                        self.api_responses = None;
+                        self.api_requests = None;
+                    }
+                },
             }
             self.publish();
         }
@@ -141,6 +188,13 @@ impl CoreActor {
     }
 
     async fn handle_command(&mut self, command: AppCommand) {
+        let command = match command {
+            AppCommand::Search { query } => return self.search(query),
+            AppCommand::LoadPlaylists => return self.load_playlists(),
+            AppCommand::OpenCollection { uri } => return self.open_collection(&uri),
+            AppCommand::LoadMoreCollection => return self.load_more_collection(),
+            other => other,
+        };
         match self.resolve(command) {
             Ok(Some(player_command)) => {
                 if let PlayerCommand::Seek { position_ms } = player_command {
@@ -232,11 +286,184 @@ impl CoreActor {
                 self.state.last_error = None;
                 return Ok(None);
             }
-            // Handled by the run loop.
-            AppCommand::Shutdown => return Ok(None),
+            // Handled by the run loop or by `handle_command`.
+            AppCommand::Shutdown
+            | AppCommand::Search { .. }
+            | AppCommand::LoadPlaylists
+            | AppCommand::OpenCollection { .. }
+            | AppCommand::LoadMoreCollection => return Ok(None),
         }))
     }
 }
+
+const NO_API: &str = "the Web API is not available";
+
+// Web API intents. Nothing here waits: a request is queued for the backend
+// and its answer arrives later through `handle_response`.
+impl CoreActor {
+    fn request(&mut self, kind: ApiRequestKind) -> Result<u64, String> {
+        let Some(requests) = &self.api_requests else {
+            return Err(NO_API.to_string());
+        };
+        self.next_request_id += 1;
+        let id = self.next_request_id;
+        requests
+            .try_send(ApiRequest { id, kind })
+            .map_err(|_| "the Web API backend is busy or has stopped".to_string())?;
+        Ok(id)
+    }
+
+    fn search(&mut self, query: String) {
+        let query = query.trim().to_string();
+        let library = &mut self.state.library;
+        library.search_query = query.clone();
+        if query.is_empty() {
+            library.search = Load::Idle;
+            self.pending.search = None;
+            return;
+        }
+        match self.request(ApiRequestKind::Search { query }) {
+            Ok(id) => {
+                self.pending.search = Some(id);
+                self.state.library.search = Load::Loading;
+            }
+            Err(message) => {
+                self.pending.search = None;
+                self.state.library.search = Load::Failed(message);
+            }
+        }
+    }
+
+    fn load_playlists(&mut self) {
+        match self.request(ApiRequestKind::Playlists) {
+            Ok(id) => {
+                self.pending.playlists = Some(id);
+                // Keep showing the list we have while it is refreshed.
+                if self.state.library.playlists.ready().is_none() {
+                    self.state.library.playlists = Load::Loading;
+                }
+            }
+            Err(message) => {
+                self.pending.playlists = None;
+                self.state.library.playlists = Load::Failed(message);
+            }
+        }
+    }
+
+    fn open_collection(&mut self, uri: &str) {
+        self.pending.collection = None;
+        self.pending.collection_page = None;
+        let outcome = uri
+            .parse::<SpotifyUri>()
+            .map_err(|e: crate::CoreError| e.to_string())
+            .and_then(|uri| match uri.kind() {
+                EntityKind::Playlist | EntityKind::Album | EntityKind::Artist => Ok(uri),
+                kind => Err(format!("a {} cannot be opened", kind.as_str())),
+            })
+            .and_then(|uri| {
+                self.request(ApiRequestKind::Collection {
+                    uri: uri.to_string(),
+                    offset: 0,
+                })
+            });
+        self.state.library.collection = match outcome {
+            Ok(id) => {
+                self.pending.collection = Some(id);
+                Load::Loading
+            }
+            Err(message) => Load::Failed(message),
+        };
+    }
+
+    fn load_more_collection(&mut self) {
+        let Load::Ready(collection) = &self.state.library.collection else {
+            return;
+        };
+        let (Some(offset), false) = (collection.next_offset, collection.loading_more) else {
+            return;
+        };
+        let uri = collection.uri.clone();
+        match self.request(ApiRequestKind::Collection { uri, offset }) {
+            Ok(id) => {
+                self.pending.collection_page = Some(id);
+                if let Load::Ready(collection) = &mut self.state.library.collection {
+                    collection.loading_more = true;
+                }
+            }
+            Err(message) => self.state.last_error = Some(message),
+        }
+    }
+
+    fn handle_response(&mut self, response: ApiResponse) {
+        let ApiResponse { id, result } = response;
+        match &result {
+            Ok(_) => {
+                self.state.library.quota_until_ms = None;
+                if !matches!(self.state.auth, AuthState::LoggedIn { .. }) {
+                    self.state.auth = AuthState::LoggedIn {
+                        refresh_expires_in_days: None,
+                    };
+                }
+            }
+            Err(failure) => {
+                if let Some(auth) = &failure.auth {
+                    self.state.auth = auth.clone();
+                }
+                if let Some(secs) = failure.quota_retry_after_secs {
+                    self.state.library.quota_until_ms =
+                        Some((self.clock)().saturating_add(secs.saturating_mul(1000)));
+                }
+            }
+        }
+        let library = &mut self.state.library;
+        if self.pending.search == Some(id) {
+            self.pending.search = None;
+            library.search = match result {
+                Ok(ApiData::Search(results)) => Load::Ready(results),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.playlists == Some(id) {
+            self.pending.playlists = None;
+            library.playlists = match result {
+                Ok(ApiData::Playlists(playlists)) => Load::Ready(playlists),
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.collection == Some(id) {
+            self.pending.collection = None;
+            library.collection = match result {
+                Ok(ApiData::Collection(mut collection)) => {
+                    collection.loading_more = false;
+                    Load::Ready(collection)
+                }
+                Ok(_) => Load::Failed(MISMATCH.to_string()),
+                Err(failure) => Load::Failed(failure.message),
+            };
+        } else if self.pending.collection_page == Some(id) {
+            self.pending.collection_page = None;
+            let Load::Ready(open) = &mut library.collection else {
+                return;
+            };
+            open.loading_more = false;
+            match result {
+                Ok(ApiData::Collection(page)) if page.uri == open.uri => {
+                    open.items.extend(page.items);
+                    open.next_offset = page.next_offset;
+                    if page.total.is_some() {
+                        open.total = page.total;
+                    }
+                }
+                Ok(_) => self.state.last_error = Some(MISMATCH.to_string()),
+                Err(failure) => self.state.last_error = Some(failure.message),
+            }
+        } else {
+            debug!(id, "dropping the answer to a superseded Web API request");
+        }
+    }
+}
+
+const MISMATCH: &str = "the Web API backend answered with the wrong kind of data";
 
 fn clamp_to_duration(position_ms: u64, duration_ms: Option<u64>) -> u64 {
     match duration_ms {
@@ -567,5 +794,235 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    fn spawn_with_api() -> (
+        Harness,
+        mpsc::Receiver<ApiRequest>,
+        mpsc::Sender<ApiResponse>,
+    ) {
+        let (events, event_rx) = mpsc::channel(16);
+        let (player_tx, player) = mpsc::channel(16);
+        let (request_tx, requests) = mpsc::channel(16);
+        let (responses, response_rx) = mpsc::channel(16);
+        let (actor, handle) = CoreActor::new(event_rx, player_tx);
+        let state = handle.subscribe();
+        let task = tokio::spawn(
+            actor
+                .with_clock(|| 5_000)
+                .with_api(request_tx, response_rx)
+                .run(),
+        );
+        let harness = Harness {
+            handle,
+            events,
+            player,
+            state,
+            task,
+        };
+        (harness, requests, responses)
+    }
+
+    async fn next_request(requests: &mut mpsc::Receiver<ApiRequest>) -> ApiRequest {
+        tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .expect("timed out waiting for an api request")
+            .expect("api request channel closed")
+    }
+
+    fn item(uri: &str) -> crate::MediaItem {
+        crate::MediaItem {
+            uri: uri.into(),
+            kind: EntityKind::Track,
+            name: uri.into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn library_intents_fail_visibly_without_a_web_api_backend() {
+        let mut h = spawn();
+        h.handle
+            .send(AppCommand::Search { query: "x".into() })
+            .await;
+        let state = h
+            .wait_for(|s| matches!(s.library.search, Load::Failed(_)))
+            .await;
+        assert_eq!(state.library.search, Load::Failed(NO_API.into()));
+        h.handle.send(AppCommand::Shutdown).await;
+        h.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_search_is_shown() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        h.handle
+            .send(AppCommand::Search {
+                query: " first ".into(),
+            })
+            .await;
+        let first = next_request(&mut requests).await;
+        assert_eq!(
+            first.kind,
+            ApiRequestKind::Search {
+                query: "first".into()
+            }
+        );
+        h.handle
+            .send(AppCommand::Search {
+                query: "second".into(),
+            })
+            .await;
+        let second = next_request(&mut requests).await;
+        h.wait_for(|s| s.library.search_query == "second").await;
+
+        let results = |uri: &str| crate::SearchResults {
+            tracks: vec![item(uri)],
+            ..Default::default()
+        };
+        // The answer to the superseded search arrives late and is ignored.
+        responses
+            .send(ApiResponse {
+                id: first.id,
+                result: Ok(ApiData::Search(results("spotify:track:old"))),
+            })
+            .await
+            .unwrap();
+        responses
+            .send(ApiResponse {
+                id: second.id,
+                result: Ok(ApiData::Search(results("spotify:track:new"))),
+            })
+            .await
+            .unwrap();
+        let state = h.wait_for(|s| s.library.search.ready().is_some()).await;
+        assert_eq!(
+            state.library.search.ready().unwrap().tracks[0].uri,
+            "spotify:track:new"
+        );
+        assert!(matches!(state.auth, AuthState::LoggedIn { .. }));
+
+        // An empty query clears the results without a request.
+        h.handle
+            .send(AppCommand::Search { query: "  ".into() })
+            .await;
+        h.wait_for(|s| s.library.search == Load::Idle).await;
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_collection_opens_and_pages_are_appended() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        h.handle
+            .send(AppCommand::OpenCollection {
+                uri: "spotify:track:6rqhFgbbKwnb9MLmUQDhG6".into(),
+            })
+            .await;
+        h.wait_for(|s| matches!(s.library.collection, Load::Failed(_)))
+            .await;
+
+        let uri = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+        h.handle
+            .send(AppCommand::OpenCollection {
+                uri: format!("https://open.spotify.com/playlist/{}", &uri[17..]),
+            })
+            .await;
+        let open = next_request(&mut requests).await;
+        assert_eq!(
+            open.kind,
+            ApiRequestKind::Collection {
+                uri: uri.into(),
+                offset: 0
+            }
+        );
+        let page = |items: Vec<crate::MediaItem>, next_offset| crate::Collection {
+            uri: uri.into(),
+            kind: EntityKind::Playlist,
+            name: "Mix".into(),
+            items,
+            total: Some(3),
+            next_offset,
+            ..Default::default()
+        };
+        responses
+            .send(ApiResponse {
+                id: open.id,
+                result: Ok(ApiData::Collection(page(
+                    vec![item("spotify:track:a"), item("spotify:track:b")],
+                    Some(2),
+                ))),
+            })
+            .await
+            .unwrap();
+        h.wait_for(|s| s.library.collection.ready().is_some()).await;
+
+        h.handle.send(AppCommand::LoadMoreCollection).await;
+        // A second request while the first is outstanding sends nothing.
+        h.handle.send(AppCommand::LoadMoreCollection).await;
+        let more = next_request(&mut requests).await;
+        assert_eq!(
+            more.kind,
+            ApiRequestKind::Collection {
+                uri: uri.into(),
+                offset: 2
+            }
+        );
+        h.wait_for(|s| s.library.collection.ready().is_some_and(|c| c.loading_more))
+            .await;
+        responses
+            .send(ApiResponse {
+                id: more.id,
+                result: Ok(ApiData::Collection(page(
+                    vec![item("spotify:track:c")],
+                    None,
+                ))),
+            })
+            .await
+            .unwrap();
+        let state = h
+            .wait_for(|s| {
+                s.library
+                    .collection
+                    .ready()
+                    .is_some_and(|c| c.items.len() == 3)
+            })
+            .await;
+        let collection = state.library.collection.ready().unwrap();
+        assert_eq!(collection.next_offset, None);
+        assert!(!collection.loading_more);
+        assert!(requests.try_recv().is_err());
+
+        // Nothing further to load.
+        h.handle.send(AppCommand::LoadMoreCollection).await;
+        h.handle.send(AppCommand::ClearError).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failure_reports_the_session_and_the_quota() {
+        let (mut h, mut requests, responses) = spawn_with_api();
+        h.handle.send(AppCommand::LoadPlaylists).await;
+        let request = next_request(&mut requests).await;
+        assert_eq!(request.kind, ApiRequestKind::Playlists);
+        h.wait_for(|s| s.library.playlists.is_loading()).await;
+        responses
+            .send(ApiResponse {
+                id: request.id,
+                result: Err(crate::ApiFailure {
+                    message: "quota".into(),
+                    auth: Some(AuthState::NeedsReauth),
+                    quota_retry_after_secs: Some(30),
+                }),
+            })
+            .await
+            .unwrap();
+        let state = h
+            .wait_for(|s| matches!(s.library.playlists, Load::Failed(_)))
+            .await;
+        assert_eq!(state.library.playlists, Load::Failed("quota".into()));
+        assert_eq!(state.auth, AuthState::NeedsReauth);
+        // The test clock is pinned at 5_000 ms.
+        assert_eq!(state.library.quota_until_ms, Some(35_000));
     }
 }

@@ -10,6 +10,7 @@ sp-core.workspace = true
 sp-soloist.workspace = true
 sp-auth.workspace = true
 sp-api.workspace = true
+sp-app.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true

@@ -9,7 +9,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use sp_core::PlayerEvent;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -65,6 +65,9 @@ pub(crate) struct Session {
     outbound: Option<mpsc::Sender<String>>,
     reader: JoinHandle<ReadEnd>,
     writer: JoinHandle<Option<String>>,
+    /// Signalled each time Soloist reports a logged-in session. Almost every
+    /// command is rejected before that.
+    logged_in: Arc<Notify>,
 }
 
 impl Session {
@@ -76,11 +79,25 @@ impl Session {
     ) -> Self {
         let (sink, stream) = ws.split();
         let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
+        let logged_in = Arc::new(Notify::new());
         Self {
             outbound: Some(outbound),
-            reader: tokio::spawn(read_loop(stream, events, raw_frames, volume)),
+            reader: tokio::spawn(read_loop(
+                stream,
+                events,
+                raw_frames,
+                volume,
+                Arc::clone(&logged_in),
+            )),
+            logged_in,
             writer: tokio::spawn(write_loop(sink, outbound_rx)),
         }
+    }
+
+    /// Notified each time Soloist reports a logged-in session; a report that
+    /// arrived before anyone waited is kept.
+    pub(crate) fn login_signal(&self) -> Arc<Notify> {
+        Arc::clone(&self.logged_in)
     }
 
     /// Queues one text frame. `false` once the writer task is gone.
@@ -136,6 +153,7 @@ async fn read_loop(
     events: mpsc::Sender<PlayerEvent>,
     raw_frames: Option<mpsc::Sender<String>>,
     volume: Arc<AtomicU8>,
+    logged_in: Arc<Notify>,
 ) -> ReadEnd {
     let mut raw_frames = raw_frames;
     while let Some(message) = stream.next().await {
@@ -167,6 +185,9 @@ async fn read_loop(
                         PlayerEvent::PlaybackSnapshot(playback) => playback.volume,
                         _ => None,
                     };
+                    if matches!(&event, PlayerEvent::Device(device) if device.logged_in) {
+                        logged_in.notify_one();
+                    }
                     if let Some(seen) = seen.filter(|v| *v <= 100) {
                         volume.store(seen, Ordering::Relaxed);
                     }

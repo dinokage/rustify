@@ -59,7 +59,7 @@ sp-core  ◄── sp-soloist ◄─┐
    ├──── sp-auth ◄── sp-api ◄┘
 ```
 
-### Phase 1 crates (implemented)
+### Implemented crates
 
 | Crate | Responsibility | Depends on |
 | :--- | :--- | :--- |
@@ -67,7 +67,9 @@ sp-core  ◄── sp-soloist ◄─┐
 | `sp-soloist` | Binary and data-dir resolution, `ws.addr`/`ws.port` discovery, loopback guard, attach-or-spawn supervisor with backoff, WebSocket client, wire DTOs and their conversion to `sp-core` types | `sp-core` |
 | `sp-auth` | PKCE login with a loopback callback listener, keyring-backed secret store, `auth_meta.json`, single-flight refresh (per process, plus a file lock across processes), 180-day expiry tracking | `sp-core` |
 | `sp-api` | Typed Personal-tier Web API client: bearer injection, one retry after `401`, `429` classification and quota cooldown, URI batching, defensive DTOs, `raw_get` | `sp-core`, `sp-auth` (optional feature, on by default) |
-| `sp-cli` | Debug harness: `status`, `watch`, playback commands, `queue`, `login`/`logout`, `search`, `raw` | all of the above |
+| `sp-app` | Composition root shared by the frontends: `load_config` (with the `.env` lookup), `auth_manager`, `api_client`, and `start`, which wires the Soloist and Web API backends to a `CoreActor` and returns the `CoreHandle` | `sp-core`, `sp-soloist`, `sp-auth`, `sp-api` |
+| `sp-cli` | Debug harness: `status`, `watch`, playback commands, `queue`, `login`/`logout`, `search`, `raw`, `check`, `devices`, `transfer`, `daemon` | all of the above |
+| `sp-tui` | Terminal UI (`ratatui`, `crossterm`): playlists, search, playlist / album / artist contents, queue, player bar. First cut — no cover art, lyrics or media keys yet (§3.6) | `sp-core`, `sp-app` |
 
 **Boundary rules**
 
@@ -82,7 +84,6 @@ sp-core  ◄── sp-soloist ◄─┐
 | 2 | `sp-cache` | `rusqlite` store (WAL): playlists with `snapshot_id` diffing, library items, FTS5 index, play history, lyrics cache, HTTP cache, cover-art files |
 | 3 | `sp-lyrics` | LRCLIB client and `.lrc` parser |
 | 3 | `sp-os` | OS media controls via `souvlaki` |
-| 3 | `sp-tui` | Terminal UI (`ratatui`, `crossterm`, `ratatui-image`) |
 | 4 | `sp-gui` | Desktop UI (`eframe`/`egui`) |
 
 ### Dependencies
@@ -98,9 +99,10 @@ In use (versions resolved in `Cargo.lock`):
 | Errors / logs | `thiserror` 2, `tracing` 0.1, `tracing-subscriber` 0.3 | |
 | Keyring | `keyring` 4.2 | Default features cover macOS Keychain, Windows Credential Manager and Secret Service (zbus, pure-Rust crypto) |
 | PKCE | `sha2` 0.11, `base64` 0.23, `rand` 0.10 | |
-| Paths / CLI | `directories` 6, `clap` 4, `webbrowser` 1, `anyhow` 1 (CLI only) | |
+| Paths / CLI | `directories` 6, `clap` 4, `webbrowser` 1, `anyhow` 1 (binaries only) | |
+| Terminal UI | `ratatui` 0.30.2, `crossterm` 0.29.0 (`event-stream`) | `sp-tui` only. Keys are read through crossterm's async `EventStream` |
 
-Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one to `[workspace.dependencies]` together with the crate that uses it: `rusqlite` 0.44.0, `ratatui` 0.30.2, `crossterm` 0.29.0, `ratatui-image` 11.1, `eframe` 0.38.1, `souvlaki` 0.9.3. (They were removed from the manifest because unused workspace dependencies produce a warning on every build.)
+Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one to `[workspace.dependencies]` together with the crate that uses it: `rusqlite` 0.44.0, `ratatui-image` 11.1, `eframe` 0.38.1, `souvlaki` 0.9.3. (They were removed from the manifest because unused workspace dependencies produce a warning on every build.)
 
 **Banned:** `rspotify`, `librespot`, OpenSSL / `native-tls`, Electron, Tauri.
 
@@ -119,7 +121,17 @@ Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one t
 - **Acknowledgements:** `AppState.command_acks` counts `command_result` frames so a one-shot frontend can wait for a command to land. Soloist has no request ids, so acknowledgements cannot be matched to individual commands.
 - **Backend loss:** when the event stream closes the actor keeps serving frontends, keeps a terminal status visible (e.g. `BinaryExpired`), and answers further commands with `last_error`.
 
-**Not yet designed:** how Web API results (search results, playlists, library) and `AuthState` enter `AppState`. See §6, G3.
+**Web API data in the core** (`sp-core::library`, added 2026-12-23):
+
+- Intents: `Search { query }`, `LoadPlaylists`, `OpenCollection { uri }` (a playlist, album or artist) and `LoadMoreCollection`.
+- The actor never performs the call. It numbers an `ApiRequest`, hands it to the Web API backend with a non-blocking `try_send`, and marks the matching slot of `AppState.library` as `Load::Loading`. The backend (`sp_api::backend::spawn`) runs each request as its own task and answers with an `ApiResponse` carrying the same id.
+- `AppState.library` holds `search`, `playlists` and `collection`, each a `Load<T>` (`Idle` / `Loading` / `Ready` / `Failed(message)`), plus `quota_until_ms`. Rows are `MediaItem { uri, kind, name, detail, duration_ms }` — flattened in `sp-api::backend`, so neither the core nor a frontend sees Web API JSON shapes.
+- **Superseded answers are dropped.** The actor remembers the id of the latest request per slot; an answer with any other id (an older search, a collection the user has left) is ignored.
+- Paging: a collection carries `next_offset`; `LoadMoreCollection` requests that page once (`loading_more` guards against duplicates) and the items are appended. Playlists arrive 100 at a time in the embedded first page and 50 after that; an album's tracks come only from the page embedded in the album object; the playlist sidebar stops at 200 playlists.
+- `AppState.auth` follows the answers: a success means logged in, `not logged in` / `re-authentication required` failures set `LoggedOut` / `NeedsReauth`. A quota failure sets `quota_until_ms`.
+- Without a Web API backend (no client id), library intents fail with a message instead of doing nothing.
+
+Not covered yet: library saves, playlist edits, devices and transfer as intents (the client methods exist and are verified, see G5); the 14-day refresh-token warning is not shown by frontends that use `sp_app::start`, because the session is read lazily (see §3.6).
 
 ### 3.2 `sp-soloist` — discovery, supervision and protocol
 
@@ -137,7 +149,7 @@ Planned pins, **not yet in `Cargo.toml`** and not re-verified — add each one t
 
 1. Read `ws.addr` + `ws.port`. If they parse and the address accepts a TCP connection, **attach** — never spawn a second daemon.
 2. Otherwise, if spawning is allowed, run `soloist --device-name <name> --ws 127.0.0.1:0 --integrator-name spotify-rust` (plus `--data-dir` when overridden) and poll for `ws.port` (default 3 s).
-3. On connect Soloist pushes `auth_state` and, when logged in, `playback_state`. The client immediately sends `get_queue` with `limit: 0`, because Soloist's own broadcasts carry at most 10 previous and 10 upcoming entries.
+3. On connect Soloist pushes `auth_state` and, when logged in, `playback_state`. Once that `auth_state` reports a logged-in session — not before, because a daemon that is still restoring its login answers `command requires authentication` — the client sends `get_queue` with `limit: 0`, since Soloist's own broadcasts carry at most 10 previous and 10 upcoming entries.
 
 **Supervision**
 
@@ -258,7 +270,28 @@ sp-cli raw </path?query>            # GET a Web API path, print JSON
 - One-shot commands wait for Soloist's `command_result` (or `error`), then a short settle period, and print the resulting state.
 - Logs go to stderr (`-v`, `-vv`, `-vvv`).
 
-### 3.6 `sp-cache` — SQLite schema (planned, WAL mode)
+### 3.6 `sp-tui` — terminal UI (first cut)
+
+```text
+sp-tui [--config <path>] [--no-spawn] [-v…]
+```
+
+- **Layout:** playlists (left), search results or the open playlist / album / artist (middle), queue (right), a player bar and a one-line footer. Below 110 columns the queue is hidden, below 70 only the focused pane is shown.
+- **Three modules.** `ui.rs` holds view state (focus, selections, the search prompt) and turns a key into `AppCommand`s — a pure function of the key and the current `AppState`, unit-tested without a terminal. `view.rs` draws a frame from `AppState` and `Ui` and is tested against ratatui's `TestBackend`. `main.rs` is the loop: terminal events, state changes and a 250 ms tick that redraws only while something is playing.
+- **Keys:** `Tab`/`1 2 3` panes, `j k`/arrows, `g G`, `Enter` (open a container, play a track), `p` (play the selected item), `P` (play the open playlist or album), `a` (queue), `/` (search), `Backspace` (search results ↔ open list), `Space`, `n b`, `←` `→` (seek 5 s), `+ -`, `s r`, `d` (activate device), `R` (reload playlists), `?`, `q`.
+- **Starts Soloist** when none is running (unless `--no-spawn`); quitting leaves the daemon and the music running.
+- **Logs** go to `<data_dir>/spotify-rust.log`, never to the terminal. `ratatui::init` installs the panic hook that restores the terminal.
+- **The login session is read lazily.** The first Web API request (loading the playlists) is what touches the OS keyring, after the UI is on screen: macOS asks for keychain access again for every rebuilt binary, and that dialog must not leave a blank terminal.
+- **Display text is sanitised:** variation selectors, zero-width joiners and control characters are dropped before drawing, because terminals disagree about the width of the emoji sequences they form and a disagreement leaves stale characters behind.
+
+Known limits of the first cut:
+
+- **A track played from a list plays alone.** Soloist's `play` takes one URI, so `Enter` on a track inside a playlist does not continue with the rest of that playlist; `P` or `p` on the playlist plays it from its first track. Whether Soloist can start a context at a given track is not documented.
+- No cover art, lyrics, media keys, library (liked songs), playlist editing or device picker.
+- Selection is shown by colour only.
+- Verified on macOS in tmux (150 columns) against the real daemon and Web API on 2026-12-23: start-up with a cold daemon, playlists, opening and paging a 167-track playlist, search, opening an album, play / pause / seek / volume, quitting. Not tried: other terminals, narrow layouts beyond the unit tests, Linux, Windows.
+
+### 3.7 `sp-cache` — SQLite schema (planned, WAL mode)
 
 | Table | Purpose |
 | :--- | :--- |
@@ -273,7 +306,7 @@ sp-cli raw </path?query>            # GET a Web API path, print JSON
 
 Design constraints that follow from §1: several processes will open this database, so writes need `busy_timeout` and short transactions, migrations must be safe when two processes start together, and `play_history` needs an idempotency key (§6, G6). All SQLite calls go through `spawn_blocking`.
 
-### 3.7 Frontend rules (planned crates)
+### 3.8 Frontend rules
 
 - **TUI:** `ratatui::init()`/`restore()` plus a panic hook that restores the terminal; all logging to `<data_dir>/spotify-rust.log`, never stdout/stderr; redraw on state change and tick at ~250 ms only while playing.
 - **GUI:** never block in `eframe::App::update`; read the `watch` receiver; `request_repaint()` on change and `request_repaint_after(250 ms)` only while playing; decode cover art off the UI thread into a bounded texture cache.
@@ -288,7 +321,8 @@ Design constraints that follow from §1: several processes will open this databa
   - `fixtures/web-api/` — **synthetic** samples written from the documented schema. Replace them with sanitized `sp-cli raw` captures (no e-mail addresses, user ids or tokens).
 - **In-process fakes instead of the real world.** `sp-soloist` tests run a mock WebSocket server and fake `soloist` shell scripts (including one that exits `10`); `sp-auth` tests use an in-memory secret store, a mock token endpoint and an injected clock; `sp-api` tests use a recording mock HTTP server and a fake clock.
 - **No test touches** the network, the OS keychain or a running Soloist.
-- Current totals: about 210 tests across the workspace, a few seconds to run.
+- `sp-tui` is tested without a terminal: key handling as plain functions, drawing against ratatui's `TestBackend`.
+- Current totals: about 240 tests across the workspace, a few seconds to run.
 
 **Known holes:** nothing runs on Linux or Windows; there is no CI; the real keyring backend, real Soloist spawning and every Web API call are untested against the real thing (PRD §6).
 
@@ -311,7 +345,7 @@ Ordered roughly by how much they threaten the stated goals.
 | :--- | :--- | :--- | :--- |
 | G1 | ~~Daemon ownership~~ **Fixed 2026-12-23.** A daemon we spawn runs in its own process group, is not killed when the backend shuts down (`SoloistConfig.keep_daemon_running`, default `true`), and is stopped explicitly by `sp_soloist::stop_daemon` / `sp-cli daemon stop`, which signals the pid in Soloist's `soloist.pid` only if that process is alive and its command line names `soloist`. The last volume seen is saved to `<data_dir>/volume` and passed back as `--initial-volume` (Soloist otherwise starts at 40). Verified on macOS with the real `soloist 2.1.1.4`: it exits on `SIGTERM`, and a daemon started by `sp-cli daemon start` kept serving later commands. | A fresh daemon reports "logged out" for ~0.6 s while it restores its session; frontends must wait before concluding it is unpaired (`sp-cli` waits 5 s). The volume restore is covered by a fake-daemon test only. The Windows branch (`DETACHED_PROCESS`, `taskkill`) compiles nowhere yet. | Decide whether the last frontend to exit should offer to stop the daemon. |
 | G2 | ~~Cross-process token refresh and quota lockout~~ **Fixed 2026-12-23.** Refreshes take an advisory file lock (`<data_dir>/auth.lock`, `std::fs::File::try_lock`) and read the keyring only once it is held; on `invalid_grant` the keyring is re-read and the refresh retried once if it now holds a different token, so a session is discarded only when the stored token itself was rejected. If the lock is still held after the HTTP timeout plus 5 s the refresh proceeds unlocked. The quota cooldown deadline is written to `<data_dir>/quota_cooldown` (`ApiClient::with_cooldown_file`) and re-read at most every 5 s, so a lockout one process hits stops the others. | The cooldown file is read with blocking `std::fs` on the request path (a few bytes, throttled). Neither mechanism has been exercised by two real frontends yet — only by two clients in one test process. | Re-check once a second frontend exists. |
-| G3 | **Web API is not in the core.** `AppState` has no search results, playlists or library, and `AuthState` is never updated after start-up. | Frontends would have to call `sp-api` directly, breaking the dumb-view rule (the CLI already does for `search`/`raw`, acceptable only because it is a debug tool). | Add request/response intents to `AppCommand`; the actor spawns a task per request and receives the result as an internal event. Model results as explicit load states (idle / loading / ready / failed). |
+| G3 | ~~Web API is not in the core~~ **Fixed 2026-12-23** for search, the user's playlists and playlist / album / artist contents: request/response intents, a Web API backend task per request, `Load` states in `AppState.library`, `AuthState` and the quota deadline updated from the answers (§3.1). | Still outside the core: library saves, playlist edits, devices / transfer (reachable only through `sp-cli`), and the refresh-token expiry warning for frontends started through `sp_app::start`. | Add those intents when a frontend needs them; have the backend report the session's expiry with its first answer. |
 | G4 | ~~Soloist's output is discarded~~ **Fixed 2026-12-23.** A daemon we spawn appends stdout/stderr to `<data_dir>/soloist.log` (mode `0600`, restarted once it exceeds 1 MiB). The build expiry is computed from `soloist --version` (build time + 90 days), delivered as `PlayerEvent::BuildExpiry` and held in `AppState.soloist_expires_at_ms`; `sp-cli status` always prints it and every playback view warns from 14 days out. | The date comes from the binary on `PATH`; a daemon someone started from a different binary would be misreported. `soloist.log` contains the account's username (Soloist prints it). Start-up failure reasons in the log are still not parsed. | — |
 | G5 | **Web API fixtures are synthetic.** Every typed endpoint has been sent to Spotify on 2026-12-23 and its result read back: the 15 reads (`sp-cli check`), the playlist and library writes (`sp-cli check --write`: `create_playlist`, `update_playlist_details`, `add_playlist_items`, `reorder_playlist_items`, `remove_playlist_items`, `library_save`, `library_remove`, and deleting a playlist by removing its URI from the library) and `transfer_playback` (`sp-cli transfer`, Soloist to the desktop client and back, with and without `play`). Observed: transferring to the Soloist device with `play: false` left it paused although the source was playing. The files in `fixtures/web-api/` are still hand-written. | Offline tests decode shapes we wrote ourselves, so a schema drift shows only at run time. | Replace the fixtures with redacted captures. |
 | G6 | **Duplicate play history.** Every attached frontend sees the same track transitions. | Two frontends would each write a `play_history` row. | Unique key on (track URI, started-at bucket) with `INSERT OR IGNORE`. |

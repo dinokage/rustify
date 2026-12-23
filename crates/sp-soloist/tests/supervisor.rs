@@ -135,6 +135,15 @@ async fn next_text(ws: &mut WebSocketStream<TcpStream>) -> String {
     .expect("no frame from the client")
 }
 
+/// Reports a logged-in session, as Soloist does right after a connection is
+/// made, and expects the queue request that the client holds back until then.
+async fn expect_queue_request(ws: &mut WebSocketStream<TcpStream>) {
+    ws.send(Message::text(fixture!("auth_state.json")))
+        .await
+        .unwrap();
+    assert_eq!(next_text(ws).await, GET_QUEUE);
+}
+
 async fn next_event(events: &mut mpsc::Receiver<PlayerEvent>) -> PlayerEvent {
     tokio::time::timeout(WAIT, events.recv())
         .await
@@ -204,8 +213,14 @@ async fn attaches_to_a_running_daemon_and_bridges_both_directions() {
     } = sp_soloist::spawn(config);
 
     let mut ws = daemon.accept().await;
-    // The very first thing the client says.
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    // The client says nothing until Soloist reports a logged-in session:
+    // a daemon that is still restoring its login rejects commands.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), ws.next())
+            .await
+            .is_err(),
+        "the client sent a frame before the login was reported"
+    );
     // What Soloist pushes on connect.
     ws.send(Message::text(fixture!("auth_state.json")))
         .await
@@ -213,6 +228,8 @@ async fn attaches_to_a_running_daemon_and_bridges_both_directions() {
     ws.send(Message::text(fixture!("playback_state.json")))
         .await
         .unwrap();
+    // Now the client asks for the whole queue.
+    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
 
     assert_eq!(
         next_event(&mut events).await,
@@ -348,7 +365,7 @@ async fn reconnects_with_backoff_after_the_socket_closes() {
     } = sp_soloist::spawn(config(&dir));
 
     let mut first = daemon.accept().await;
-    assert_eq!(next_text(&mut first).await, GET_QUEUE);
+    expect_queue_request(&mut first).await;
     assert_eq!(
         next_event(&mut events).await,
         PlayerEvent::Status(SoloistStatus::Connecting)
@@ -357,6 +374,10 @@ async fn reconnects_with_backoff_after_the_socket_closes() {
         next_event(&mut events).await,
         PlayerEvent::Status(SoloistStatus::Connected)
     );
+    assert!(matches!(
+        next_event(&mut events).await,
+        PlayerEvent::Device(_)
+    ));
 
     // The daemon goes away mid-session.
     first.close(None).await.unwrap();
@@ -368,11 +389,15 @@ async fn reconnects_with_backoff_after_the_socket_closes() {
 
     // It is still advertised, so the supervisor re-attaches and re-syncs the queue.
     let mut second = daemon.accept().await;
-    assert_eq!(next_text(&mut second).await, GET_QUEUE);
+    expect_queue_request(&mut second).await;
     assert_eq!(
         next_event(&mut events).await,
         PlayerEvent::Status(SoloistStatus::Connected)
     );
+    assert!(matches!(
+        next_event(&mut events).await,
+        PlayerEvent::Device(_)
+    ));
     second
         .send(Message::text(fixture!("position_sync.json")))
         .await
@@ -394,7 +419,7 @@ async fn reconnects_with_backoff_after_the_socket_closes() {
         PlayerEvent::Status(SoloistStatus::Reconnecting { attempt: 1 })
     );
     let mut third = daemon.accept().await;
-    assert_eq!(next_text(&mut third).await, GET_QUEUE);
+    expect_queue_request(&mut third).await;
     assert_eq!(
         next_event(&mut events).await,
         PlayerEvent::Status(SoloistStatus::Connected)
@@ -444,7 +469,7 @@ async fn keeps_retrying_without_a_daemon_and_rejects_commands_meanwhile() {
     // A daemon that shows up later is picked up.
     let mut daemon = mock_daemon(&dir).await;
     let mut ws = daemon.accept().await;
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    expect_queue_request(&mut ws).await;
     wait_for(&mut events, |event| {
         *event == PlayerEvent::Status(SoloistStatus::Connected)
     })
@@ -678,7 +703,7 @@ async fn spawns_the_daemon_waits_for_its_port_and_kills_it_on_shutdown() {
         task,
     } = sp_soloist::spawn(config);
     let mut ws = daemon.accept().await;
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    expect_queue_request(&mut ws).await;
     assert_eq!(
         next_event(&mut events).await,
         PlayerEvent::Status(SoloistStatus::Connecting)
@@ -748,17 +773,17 @@ async fn expiry_during_a_session_is_terminal() {
         task,
     } = sp_soloist::spawn(config);
     let mut ws = daemon.accept().await;
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    expect_queue_request(&mut ws).await;
     wait_for(&mut events, |event| {
         *event == PlayerEvent::Status(SoloistStatus::Connected)
     })
     .await;
 
     std::fs::write(dir.join("expire"), "").unwrap();
-    assert_eq!(
-        next_event(&mut events).await,
-        PlayerEvent::Status(SoloistStatus::BinaryExpired)
-    );
+    wait_for(&mut events, |event| {
+        *event == PlayerEvent::Status(SoloistStatus::BinaryExpired)
+    })
+    .await;
     assert_eq!(
         tokio::time::timeout(WAIT, events.recv()).await.unwrap(),
         None
@@ -797,7 +822,7 @@ echo {port} > '{d}/ws.port'
         task,
     } = sp_soloist::spawn(config);
     let mut ws = daemon.accept().await;
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    expect_queue_request(&mut ws).await;
     wait_for(&mut events, |event| {
         *event == PlayerEvent::Status(SoloistStatus::Connected)
     })
@@ -880,7 +905,7 @@ async fn reports_build_expiry_restores_the_saved_volume_and_saves_changes() {
         task,
     } = sp_soloist::spawn(config);
     let mut ws = daemon.accept().await;
-    assert_eq!(next_text(&mut ws).await, GET_QUEUE);
+    expect_queue_request(&mut ws).await;
 
     // Build expiry (build time + 90 days) and the volume event both arrive.
     ws.send(Message::text(r#"{"type":"volume_changed","volume":55}"#))
