@@ -22,15 +22,19 @@ pub enum OsError {
 
 /// Playback status, a pending seek target, and the position anchor as
 /// `(position_ms, timestamp_ms)`: everything the shown position derives from.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 type PlaybackKey = (sp_core::PlaybackStatus, Option<u64>, Option<(u64, u64)>);
 
 /// What the system was last told, so that it is told again only on change.
+// Used by the macOS implementation and by the tests on every platform.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Shown {
     track_uri: Option<String>,
     playback: Option<PlaybackKey>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Shown {
     fn of(state: &AppState) -> Self {
         let playback = &state.playback;
