@@ -1,6 +1,6 @@
 # Product Requirements Document — `spotify-rust`
 
-- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; login, token refresh and every read endpoint of the Web API client work against Spotify (`sp-cli check`, 2026-12-23); endpoints that modify the account have not been sent yet (see §6).
+- **Status:** Phase 1 (headless core, Soloist bridge, auth, Web API client, debug CLI) is implemented and tested offline. Playback is validated against a live Soloist daemon; login, token refresh and the read endpoints and the playlist and library writes of the Web API client work against Spotify (`sp-cli check`, `sp-cli check --write`, 2026-12-23), as does playback transfer between the Soloist device and the desktop client (`sp-cli transfer`).
 - **Scope:** Personal, non-commercial Spotify client on the Web API **Personal tier** (the app owner plus up to five other users added in User Management).
 - **Targets:** macOS 13+ (Apple Silicon), Linux (`x86_64`, `aarch64`; PipeWire recommended), Windows (`x86_64`). These are exactly the platforms Soloist ships for; Intel Macs are not supported by Soloist. Development and all live testing so far happened on macOS/arm64 only.
 - **Last aligned with Spotify's published docs:** 2026-12-23 (sources in `ARCHITECTURE.md` §7).
@@ -95,7 +95,7 @@ All of the following exist as typed client methods with offline tests; **none ha
 
 | Phase | Deliverable | State |
 | :--- | :--- | :--- |
-| 1 | `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-cli` | Done; Web API reads verified live, writes not yet |
+| 1 | `sp-core`, `sp-soloist`, `sp-auth`, `sp-api`, `sp-cli` | Done; Web API reads and playlist/library writes verified live |
 | 2 | Close the Phase 1 gaps in `ARCHITECTURE.md` §6, then `sp-cache` and Web API integration in the core (search/library/playlists in `AppState`) | Not started |
 | 3 | `sp-tui`, with `sp-lyrics` and `sp-os` | Not started |
 | 4 | `sp-gui` | Not started |
@@ -104,8 +104,10 @@ All of the following exist as typed client methods with offline tests; **none ha
 
 - [x] Workspace builds; `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
 - [x] `sp-cli status`, `watch` and `queue` show correct live state from a running Soloist.
-- [x] Every playback command (`play`, `pause`, `next`, `prev`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`) exercised once against a live daemon (2026-12-23; `deactivate` still mock-only).
+- [x] Every playback command (`play`, `pause`, `next`, `prev`, `seek`, `volume`, `shuffle`, `repeat`, `add`, `activate`, `deactivate`) exercised against a live daemon (2026-12-23).
 - [x] `sp-cli login` completes against Spotify and the token survives a restart via the real keyring (2026-12-23, on an OS-assigned callback port with only `http://127.0.0.1:8000/callback` registered).
 - [x] `sp-cli search`, `sp-cli raw` and `sp-cli check` (all 15 read endpoints) succeed against Spotify (2026-12-23).
-- [ ] The synthetic files in `fixtures/web-api/` are replaced with sanitized real captures, and the write endpoints are exercised once against a scratch playlist.
+- [x] The playlist and library write endpoints work against Spotify on a scratch playlist (`sp-cli check --write`, 2026-12-23).
+- [ ] The synthetic files in `fixtures/web-api/` are replaced with sanitized real captures.
+- [x] Playback transfers to another Connect device and back (`sp-cli transfer`, 2026-12-23).
 - [ ] Soloist is spawned (not just attached to) at least once on each target OS (done on macOS/arm64 via `sp-cli daemon start`, 2026-12-23).

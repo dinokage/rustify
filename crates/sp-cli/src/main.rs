@@ -118,7 +118,22 @@ enum Command {
         path: String,
     },
     /// Call every read-only Web API endpoint once and report which decode.
-    Check,
+    Check {
+        /// Test the endpoints that modify the account instead: creates a
+        /// private scratch playlist, edits it and deletes it, and saves and
+        /// removes one track in the library.
+        #[arg(long)]
+        write: bool,
+    },
+    /// List the account's Spotify Connect devices.
+    Devices,
+    /// Move playback to another device (name fragment or id).
+    Transfer {
+        device: String,
+        /// Start playing on the target even if playback was paused.
+        #[arg(long)]
+        play: bool,
+    },
     /// Start or stop the Soloist daemon. A daemon started here keeps running
     /// after this command (and any frontend) exits.
     Daemon {
@@ -202,7 +217,10 @@ async fn run(cli: Cli) -> Result<()> {
             limit,
         } => webapi::search(&config, &query.join(" "), &types, limit).await,
         Command::Raw { path } => webapi::raw(&config, &path).await,
-        Command::Check => webapi::check(&config).await,
+        Command::Check { write: false } => webapi::check(&config).await,
+        Command::Check { write: true } => webapi::check_writes(&config).await,
+        Command::Devices => webapi::devices(&config).await,
+        Command::Transfer { device, play } => webapi::transfer(&config, &device, play).await,
         Command::Daemon { action } => daemon(&config, action).await,
         playback => {
             let command = playback_intent(playback)?;

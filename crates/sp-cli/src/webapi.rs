@@ -1,4 +1,4 @@
-//! Web API debugging commands (`login`, `logout`, `search`, `raw`).
+//! Web API debugging commands (`login`, `logout`, `search`, `raw`, `check`).
 
 use anyhow::{Context, Result, bail};
 use sp_api::{ApiClient, ApiError, TokenError};
@@ -309,6 +309,280 @@ pub async fn check(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Name of the playlist [`check_writes`] creates and removes again.
+const SCRATCH_PLAYLIST: &str = "sp-cli write check (safe to delete)";
+
+fn expect(holds: bool, detail: String) -> Result<String, ApiError> {
+    if holds {
+        Ok(detail)
+    } else {
+        Err(ApiError::UnexpectedResponse(format!(
+            "unexpected: {detail}"
+        )))
+    }
+}
+
+async fn entry_uris(api: &ApiClient<AuthManager>, playlist: &str) -> Result<Vec<String>, ApiError> {
+    let page = api.playlist_items(playlist, 10, 0).await?;
+    Ok(page
+        .items
+        .iter()
+        .filter_map(|entry| entry.item.as_ref()?.uri().map(str::to_owned))
+        .collect())
+}
+
+/// Polls the library until the URI's saved flag is the wanted one; the
+/// library is allowed a moment to catch up with a write.
+async fn saved_becomes(
+    api: &ApiClient<AuthManager>,
+    uri: &sp_core::SpotifyUri,
+    wanted: bool,
+) -> Result<String, ApiError> {
+    let mut seen = !wanted;
+    for attempt in 0..5u32 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        seen = api
+            .library_contains(std::slice::from_ref(uri))
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(!wanted);
+        if seen == wanted {
+            break;
+        }
+    }
+    expect(seen == wanted, format!("saved = {seen}"))
+}
+
+/// Exercises the endpoints that modify the account, on a private scratch
+/// playlist that is removed again at the end, and on one track that was not
+/// in the library before. Costs about 20 requests.
+pub async fn check_writes(config: &Config) -> Result<()> {
+    let api = api_client(config)?;
+    let found = api
+        .search("love", &[EntityKind::Track], 5, 0)
+        .await
+        .map_err(explain)?;
+    let tracks: Vec<sp_core::SpotifyUri> = found
+        .tracks
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter_map(|track| track.uri.as_deref()?.parse().ok())
+        .collect();
+    let [first, second, ..] = tracks.as_slice() else {
+        bail!("search returned fewer than two tracks to test with");
+    };
+    let (first_uri, second_uri) = (first.to_string(), second.to_string());
+    let saved = api.library_contains(&tracks).await.map_err(explain)?;
+    let unsaved = tracks
+        .iter()
+        .zip(&saved)
+        .find(|(_, s)| !**s)
+        .map(|(t, _)| t);
+
+    let mut failures = 0usize;
+    let mut report = |name: &str, outcome: Result<String, ApiError>| match outcome {
+        Ok(detail) => println!("  ok    {name:<24} {detail}"),
+        Err(error) => {
+            failures += 1;
+            println!("  FAIL  {name:<24} {error}");
+        }
+    };
+
+    let mut new = sp_api::NewPlaylist::new(SCRATCH_PLAYLIST);
+    new.public = Some(false);
+    new.description = Some("Created by sp-cli check --write".into());
+    let created = api.create_playlist(&new).await;
+    let id = created.as_ref().ok().and_then(|p| p.id.clone());
+    report(
+        "create_playlist",
+        created.and_then(|p| {
+            expect(
+                p.id.is_some() && p.name == SCRATCH_PLAYLIST,
+                format!("name {:?}, public {:?}", p.name, p.public),
+            )
+        }),
+    );
+
+    if let Some(id) = &id {
+        let renamed = format!("{SCRATCH_PLAYLIST} 2");
+        let outcome = async {
+            api.update_playlist_details(id, &sp_api::PlaylistDetails::rename(renamed.as_str()))
+                .await?;
+            let read = api.playlist(id).await?;
+            expect(read.name == renamed, format!("name {:?}", read.name))
+        }
+        .await;
+        report("update_playlist_details", outcome);
+
+        let outcome = async {
+            let snapshot = api
+                .add_playlist_items(id, &[first.clone(), second.clone()], None)
+                .await?;
+            let order = entry_uris(&api, id).await?;
+            expect(
+                order == [first_uri.clone(), second_uri.clone()],
+                format!(
+                    "{} entries in sent order, snapshot {}",
+                    order.len(),
+                    presence(snapshot.snapshot_id.is_some())
+                ),
+            )
+        }
+        .await;
+        report("add_playlist_items", outcome);
+
+        let outcome = async {
+            api.reorder_playlist_items(id, 0, 2, None, None).await?;
+            let order = entry_uris(&api, id).await?;
+            expect(
+                order == [second_uri.clone(), first_uri.clone()],
+                format!("first entry moved to the end: {}", order.len() == 2),
+            )
+        }
+        .await;
+        report("reorder_playlist_items", outcome);
+
+        let outcome = async {
+            api.remove_playlist_items(id, std::slice::from_ref(first), None)
+                .await?;
+            let order = entry_uris(&api, id).await?;
+            expect(
+                order == [second_uri.clone()],
+                format!("{} entry left", order.len()),
+            )
+        }
+        .await;
+        report("remove_playlist_items", outcome);
+    }
+
+    match unsaved {
+        Some(track) => {
+            let outcome = async {
+                api.library_save(std::slice::from_ref(track)).await?;
+                saved_becomes(&api, track, true).await
+            }
+            .await;
+            report("library_save", outcome);
+            let outcome = async {
+                api.library_remove(std::slice::from_ref(track)).await?;
+                saved_becomes(&api, track, false).await
+            }
+            .await;
+            report("library_remove", outcome);
+        }
+        None => println!("  skip  library_save/remove      every candidate track is already saved"),
+    }
+
+    // Clean-up, attempted whatever happened above: a playlist is deleted by
+    // removing it from the library.
+    if let Some(id) = &id {
+        match format!("spotify:playlist:{id}").parse::<sp_core::SpotifyUri>() {
+            Ok(uri) => {
+                let outcome = async {
+                    api.library_remove(std::slice::from_ref(&uri)).await?;
+                    saved_becomes(&api, &uri, false).await
+                }
+                .await;
+                report("delete scratch playlist", outcome);
+            }
+            Err(error) => {
+                failures += 1;
+                println!("  FAIL  delete scratch playlist  {error}");
+            }
+        }
+    }
+
+    if failures > 0 {
+        bail!("{failures} write check(s) failed; look for a playlist named {SCRATCH_PLAYLIST:?}");
+    }
+    println!("all write endpoints behaved as expected");
+    Ok(())
+}
+
+fn device_line(device: &sp_api::Device) -> String {
+    format!(
+        "{}{} ({:?}){}",
+        if device.is_active == Some(true) {
+            "* "
+        } else {
+            "  "
+        },
+        device.name,
+        device.device_type,
+        device
+            .volume_percent
+            .map(|v| format!(", vol {v}"))
+            .unwrap_or_default()
+    )
+}
+
+/// Lists the account's Spotify Connect devices; the active one is starred.
+pub async fn devices(config: &Config) -> Result<()> {
+    let devices = api_client(config)?.devices().await.map_err(explain)?;
+    if devices.is_empty() {
+        println!("no devices");
+    }
+    for device in &devices {
+        println!("{}", device_line(device));
+    }
+    Ok(())
+}
+
+/// The one device whose id equals `target` or whose name contains it
+/// (case-insensitive).
+fn pick_device<'a>(devices: &'a [sp_api::Device], target: &str) -> Result<&'a sp_api::Device> {
+    let wanted = target.trim().to_lowercase();
+    let matches: Vec<&sp_api::Device> = devices
+        .iter()
+        .filter(|d| {
+            d.id.as_deref() == Some(target.trim()) || d.name.to_lowercase().contains(&wanted)
+        })
+        .collect();
+    let names = |list: &[&sp_api::Device]| {
+        list.iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => bail!(
+            "no device matches {target:?}; available: {}",
+            names(&devices.iter().collect::<Vec<_>>())
+        ),
+        many => bail!("{target:?} matches several devices: {}", names(many)),
+    }
+}
+
+/// Moves playback to another device and waits until Spotify reports it
+/// active.
+pub async fn transfer(config: &Config, target: &str, play: bool) -> Result<()> {
+    let api = api_client(config)?;
+    let devices = api.devices().await.map_err(explain)?;
+    let device = pick_device(&devices, target)?;
+    let Some(id) = device.id.clone() else {
+        bail!("{} is restricted and cannot be targeted", device.name);
+    };
+    api.transfer_playback(&id, play).await.map_err(explain)?;
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let now = api.devices().await.map_err(explain)?;
+        if let Some(found) = now.iter().find(|d| d.id.as_deref() == Some(id.as_str()))
+            && found.is_active == Some(true)
+        {
+            println!("{}", device_line(found));
+            return Ok(());
+        }
+    }
+    bail!(
+        "transfer was accepted but {} did not become active within 5 s",
+        device.name
+    )
+}
+
 fn presence(present: bool) -> &'static str {
     if present { "present" } else { "absent" }
 }
@@ -323,6 +597,26 @@ fn first_uri<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_are_picked_by_unique_name_fragment_or_id() {
+        let device = |id: &str, name: &str| sp_api::Device {
+            id: Some(id.into()),
+            name: name.into(),
+            ..Default::default()
+        };
+        let devices = [
+            device("a1", "Kitchen Speaker"),
+            device("b2", "Office Speaker"),
+        ];
+        assert_eq!(
+            pick_device(&devices, "kitchen").unwrap().name,
+            "Kitchen Speaker"
+        );
+        assert_eq!(pick_device(&devices, "b2").unwrap().name, "Office Speaker");
+        assert!(pick_device(&devices, "speaker").is_err());
+        assert!(pick_device(&devices, "garage").is_err());
+    }
 
     #[test]
     fn search_types() {
