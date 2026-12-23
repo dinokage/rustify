@@ -141,7 +141,8 @@ fn main() -> Result<()> {
             keys.update(&snapshot, now_unix_ms());
         }
     }
-    drop(media_keys);
+    // Withdraw from the system's media controls before the terminal is left.
+    media_keys.take();
     runtime.block_on(ui).context("the UI task failed")?
 }
 

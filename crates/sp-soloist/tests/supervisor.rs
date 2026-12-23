@@ -1,6 +1,9 @@
 //! Integration tests against an in-process mock Soloist (`accept_async` on
 //! 127.0.0.1:0) and fake `soloist` shell scripts. Nothing here touches the
 //! user's real daemon, data directory or network.
+// Several helpers serve only the tests that run a fake daemon script,
+// which exist on Unix alone.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
