@@ -25,68 +25,6 @@ pub struct State {
     before_mute: Option<u8>,
 }
 
-/// Two crossing arrows, for shuffle.
-fn paint_shuffle(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.6, color);
-    let (l, r, t, b) = (
-        rect.left(),
-        rect.right(),
-        rect.top() + 2.0,
-        rect.bottom() - 2.0,
-    );
-    painter.line_segment([pos2(l, t), pos2(r, b)], stroke);
-    painter.line_segment([pos2(l, b), pos2(r, t)], stroke);
-    for y in [t, b] {
-        let tip = pos2(r, y);
-        let inward = if y == t { 3.5 } else { -3.5 };
-        painter.line_segment([tip, pos2(r - 4.0, y)], stroke);
-        painter.line_segment([tip, pos2(r, y + inward)], stroke);
-    }
-}
-
-/// A rounded loop with an arrow head, for repeat.
-fn paint_repeat(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.6, color);
-    let body = rect.shrink2(vec2(0.0, 2.5));
-    painter.rect_stroke(
-        body,
-        CornerRadius::same(4),
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    let tip = pos2(body.center().x + 3.0, body.top());
-    painter.line_segment([tip, pos2(tip.x - 3.5, tip.y - 3.0)], stroke);
-    painter.line_segment([tip, pos2(tip.x - 3.5, tip.y + 3.0)], stroke);
-}
-
-/// A small painted toggle of the transport row.
-fn mode_button(
-    ui: &mut Ui,
-    name: &str,
-    hint: &str,
-    on: bool,
-    paint: fn(&egui::Painter, Rect, Color32),
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    if response.hovered() {
-        ui.painter().circle_filled(rect.center(), 14.0, HOVER);
-    }
-    let color = if on {
-        ACCENT
-    } else if response.hovered() {
-        FG
-    } else {
-        DIM
-    };
-    paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), vec2(15.0, 14.0)),
-        color,
-    );
-    response.on_hover_text(hint)
-}
-
 /// A loudspeaker, crossed out when muted.
 fn paint_speaker(painter: &egui::Painter, rect: Rect, muted: bool, color: Color32) {
     let c = rect.center();
@@ -159,6 +97,8 @@ fn playing(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32) {
         vec2(width, HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
+            // Take the whole zone, so that the next one starts where it should.
+            ui.set_min_size(vec2(width, HEIGHT));
             let (art, response) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, "Show now playing")
@@ -208,6 +148,7 @@ fn playing(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32) {
 fn transport(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32) {
     let playback = &cx.state.playback;
     ui.allocate_ui_with_layout(vec2(width, HEIGHT), Layout::top_down(Align::Center), |ui| {
+        ui.set_min_size(vec2(width, HEIGHT));
         ui.spacing_mut().item_spacing.y = 2.0;
         // The five buttons, centred as a group.
         let group = 28.0 + 30.0 + 40.0 + 30.0 + 28.0 + 4.0 * 10.0;
@@ -383,6 +324,7 @@ fn extras(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32, compact: bo
         vec2(width, HEIGHT),
         Layout::right_to_left(Align::Center),
         |ui| {
+            ui.set_min_size(vec2(width, HEIGHT));
             ui.spacing_mut().item_spacing.x = 8.0;
             if link(ui, "Mini", false) {
                 view.mini = true;
@@ -435,10 +377,12 @@ fn extras(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32, compact: bo
                 cx.out.push(AppCommand::LoadDevices);
             }
             if !compact {
-                if link(ui, "Queue", view.route == Route::Queue) {
+                let queue = view.route == Route::Queue;
+                if mode_button(ui, "Queue", "Queue", queue, paint_queue).clicked() {
                     view.go(Route::Queue, cx.out);
                 }
-                if link(ui, "Lyrics", view.route == Route::Lyrics) {
+                let lyrics = view.route == Route::Lyrics;
+                if mode_button(ui, "Lyrics", "Lyrics", lyrics, paint_lyrics).clicked() {
                     view.go(Route::Lyrics, cx.out);
                 }
             }
@@ -598,6 +542,23 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_spans_the_window_at_any_width() {
+        // Widths well clear of the one where the bar changes shape.
+        for width in [1280.0, 1900.0, 2600.0] {
+            let window = bar(width, false);
+            // The last control on the right sits at the right edge, and the
+            // transport stays centred between the two sides.
+            let last = window.get_by_label("Mini").rect();
+            assert!(last.right() > width - 40.0, "{width}: {last:?}");
+            let play = window.get_by_label("Play / pause").rect();
+            let left = (width * 0.27_f32).clamp(190.0, 360.0);
+            let right = if width < COMPACT { 290.0 } else { 390.0 };
+            let middle = left + 8.0 + (width - left - right - 16.0) / 2.0;
+            assert!((play.center().x - middle).abs() < 30.0, "{width}: {play:?}");
+        }
+    }
+
+    #[test]
     fn a_narrow_bar_drops_the_panel_links() {
         let window = bar(820.0, false);
         assert!(window.query_by_label("Queue").is_none());
@@ -633,6 +594,7 @@ mod tests {
         if shots_wanted() {
             shot(&mut bar(1280.0, true), "player");
             shot(&mut bar(820.0, true), "player_narrow");
+            shot(&mut bar(1900.0, true), "player_wide");
             let size = (MINI_SIZE.x, MINI_SIZE.y);
             shot(
                 &mut part(View::default(), sample(), true, size, mini),

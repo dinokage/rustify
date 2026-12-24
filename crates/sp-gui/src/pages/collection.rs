@@ -169,7 +169,13 @@ fn actions(ui: &mut Ui, view: &mut View, collection: &Collection, cx: &mut Cx<'_
             }
         }
         ui.add_space(6.0);
-        if toggle(ui, "Shuffle", cx.state.playback.options.shuffle) {
+        let shuffle = cx.state.playback.options.shuffle;
+        let hint = if shuffle {
+            "Shuffle: on"
+        } else {
+            "Shuffle: off"
+        };
+        if mode_button(ui, "Shuffle", hint, shuffle, paint_shuffle).clicked() {
             cx.out.push(AppCommand::ToggleShuffle);
         }
         if !liked {

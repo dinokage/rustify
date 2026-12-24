@@ -339,13 +339,6 @@ pub fn icon_button(
     response.clicked()
 }
 
-/// A small text toggle, lit while its option is on.
-pub fn toggle(ui: &mut Ui, text: &str, on: bool) -> bool {
-    let color = if on { ACCENT } else { DIM };
-    ui.add(egui::Button::new(RichText::new(text).size(12.5).color(color)).frame(false))
-        .clicked()
-}
-
 /// A small dim heading above a group, in capitals.
 pub fn section_heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).color(DIM));
@@ -475,4 +468,109 @@ pub fn chevron_button(ui: &mut Ui, back: bool, enabled: bool, hint: &str) -> boo
     ui.painter()
         .line_segment([pos2(c.x - dir * s * 0.6, c.y + s), tip], stroke);
     enabled && response.on_hover_text(hint).clicked()
+}
+
+/// Two crossing arrows, for shuffle.
+pub fn paint_shuffle(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    let (l, r, t, b) = (
+        rect.left(),
+        rect.right(),
+        rect.top() + 2.0,
+        rect.bottom() - 2.0,
+    );
+    painter.line_segment([pos2(l, t), pos2(r, b)], stroke);
+    painter.line_segment([pos2(l, b), pos2(r, t)], stroke);
+    for y in [t, b] {
+        let tip = pos2(r, y);
+        let inward = if y == t { 3.5 } else { -3.5 };
+        painter.line_segment([tip, pos2(r - 4.0, y)], stroke);
+        painter.line_segment([tip, pos2(r, y + inward)], stroke);
+    }
+}
+
+/// A rounded loop with an arrow head, for repeat.
+pub fn paint_repeat(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    let body = rect.shrink2(vec2(0.0, 2.5));
+    painter.rect_stroke(
+        body,
+        CornerRadius::same(4),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let tip = pos2(body.center().x + 3.0, body.top());
+    painter.line_segment([tip, pos2(tip.x - 3.5, tip.y - 3.0)], stroke);
+    painter.line_segment([tip, pos2(tip.x - 3.5, tip.y + 3.0)], stroke);
+}
+
+/// A small painted button that is lit while what it stands for is on.
+pub fn mode_button(
+    ui: &mut Ui,
+    name: &str,
+    hint: &str,
+    on: bool,
+    paint: fn(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if response.hovered() {
+        ui.painter().circle_filled(rect.center(), 14.0, HOVER);
+    }
+    let color = if on {
+        ACCENT
+    } else if response.hovered() {
+        FG
+    } else {
+        DIM
+    };
+    paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), vec2(15.0, 14.0)),
+        color,
+    );
+    response.on_hover_text(hint)
+}
+
+/// A microphone, for lyrics.
+pub fn paint_lyrics(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    // The head, the cradle around it, the stem and the foot.
+    let head = Rect::from_center_size(pos2(c.x, c.y - 2.5), vec2(5.0, 8.5));
+    painter.rect_filled(head, CornerRadius::same(3), color);
+    let (left, right, top, bottom) = (c.x - 4.5, c.x + 4.5, c.y - 1.5, c.y + 3.0);
+    painter.line_segment([pos2(left, top), pos2(left, bottom - 2.0)], stroke);
+    painter.line_segment([pos2(right, top), pos2(right, bottom - 2.0)], stroke);
+    painter.line_segment([pos2(left, bottom - 2.0), pos2(c.x - 2.0, bottom)], stroke);
+    painter.line_segment([pos2(right, bottom - 2.0), pos2(c.x + 2.0, bottom)], stroke);
+    painter.line_segment([pos2(c.x - 2.0, bottom), pos2(c.x + 2.0, bottom)], stroke);
+    painter.line_segment([pos2(c.x, bottom), pos2(c.x, c.y + 6.0)], stroke);
+    painter.line_segment(
+        [pos2(c.x - 3.0, c.y + 6.5), pos2(c.x + 3.0, c.y + 6.5)],
+        stroke,
+    );
+}
+
+/// A list with the playing mark beside its first line, for the queue.
+pub fn paint_queue(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    let (left, right) = (rect.left(), rect.right());
+    for (line, y) in [rect.top() + 2.0, rect.center().y, rect.bottom() - 2.0]
+        .into_iter()
+        .enumerate()
+    {
+        let start = if line == 0 { left + 5.5 } else { left };
+        painter.line_segment([pos2(start, y), pos2(right, y)], stroke);
+    }
+    let y = rect.top() + 2.0;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(left, y - 2.8),
+            pos2(left + 3.8, y),
+            pos2(left, y + 2.8),
+        ],
+        color,
+        Stroke::NONE,
+    ));
 }
