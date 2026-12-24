@@ -1345,6 +1345,169 @@ dependencies = [
 ]
 
 [[package]]
+name = "dino-spotify-api"
+version = "0.1.0"
+dependencies = [
+ "dino-spotify-auth",
+ "dino-spotify-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "dino-spotify-app"
+version = "0.1.0"
+dependencies = [
+ "dino-spotify-api",
+ "dino-spotify-auth",
+ "dino-spotify-cache",
+ "dino-spotify-core",
+ "dino-spotify-lyrics",
+ "dino-spotify-soloist",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "dino-spotify-auth"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dino-spotify-core",
+ "keyring",
+ "rand 0.10.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "dino-spotify-cache"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dino-spotify-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dino-spotify-api",
+ "dino-spotify-app",
+ "dino-spotify-auth",
+ "dino-spotify-core",
+ "dino-spotify-soloist",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "webbrowser",
+]
+
+[[package]]
+name = "dino-spotify-core"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dino-spotify-gui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dino-spotify-app",
+ "dino-spotify-core",
+ "dino-spotify-os",
+ "eframe",
+ "egui_kittest",
+ "image",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+]
+
+[[package]]
+name = "dino-spotify-lyrics"
+version = "0.1.0"
+dependencies = [
+ "dino-spotify-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "dino-spotify-os"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "dino-spotify-core",
+ "souvlaki",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "dino-spotify-soloist"
+version = "0.1.0"
+dependencies = [
+ "dino-spotify-core",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
+name = "dino-spotify-tui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "dino-spotify-app",
+ "dino-spotify-core",
+ "dino-spotify-os",
+ "futures-util",
+ "image",
+ "ratatui",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "directories"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5385,169 +5548,6 @@ dependencies = [
  "objc",
  "thiserror 2.0.21",
  "windows",
-]
-
-[[package]]
-name = "sp-api"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "sp-auth",
- "sp-core",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "sp-app"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "serde_json",
- "sp-api",
- "sp-auth",
- "sp-cache",
- "sp-core",
- "sp-lyrics",
- "sp-soloist",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "sp-auth"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "keyring",
- "rand 0.10.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sp-core",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "sp-cache"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sp-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "serde_json",
- "sp-api",
- "sp-app",
- "sp-auth",
- "sp-core",
- "sp-soloist",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "webbrowser",
-]
-
-[[package]]
-name = "sp-core"
-version = "0.1.0"
-dependencies = [
- "directories",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "sp-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "eframe",
- "egui_kittest",
- "image",
- "sp-app",
- "sp-core",
- "sp-os",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
-]
-
-[[package]]
-name = "sp-lyrics"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "sp-core",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "sp-os"
-version = "0.1.0"
-dependencies = [
- "core-foundation 0.10.1",
- "souvlaki",
- "sp-core",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "sp-soloist"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "serde",
- "serde_json",
- "sp-core",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
-name = "sp-tui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "crossterm",
- "futures-util",
- "image",
- "ratatui",
- "sp-app",
- "sp-core",
- "sp-os",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

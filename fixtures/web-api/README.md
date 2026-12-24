@@ -15,12 +15,12 @@ deterministic and offline. They are **not** evidence of what Spotify returns.
 Record real responses with the debug CLI and overwrite the matching file:
 
 ```bash
-cargo run -p sp-cli -- raw /me                          > fixtures/web-api/me.json
-cargo run -p sp-cli -- raw "/me/playlists?limit=5"      > fixtures/web-api/my_playlists.json
-cargo run -p sp-cli -- raw "/search?q=test&type=track&limit=2&best_match=true" > fixtures/web-api/search.json
+cargo run -p dino-spotify-cli -- raw /me                          > fixtures/web-api/me.json
+cargo run -p dino-spotify-cli -- raw "/me/playlists?limit=5"      > fixtures/web-api/my_playlists.json
+cargo run -p dino-spotify-cli -- raw "/search?q=test&type=track&limit=2&best_match=true" > fixtures/web-api/search.json
 ```
 
-Then re-run `cargo test -p sp-api` and adjust the DTOs / assertions to what the
+Then re-run `cargo test -p dino-spotify-api` and adjust the DTOs / assertions to what the
 real payloads contain (in particular the shape of `best_match` in search
 results, which is kept as raw JSON until a capture pins it down).
 

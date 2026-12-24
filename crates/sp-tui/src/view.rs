@@ -1645,6 +1645,202 @@ mod tests {
         assert_eq!(ui.sidebar_sel, 0);
     }
 
+    /// Writes the screen as a web page to `target/sp-tui-shots/tui.html`, for
+    /// the picture in the README. Made-up names and a made-up cover; only run
+    /// when `SP_TUI_SHOT` is set.
+    #[test]
+    fn tui_shot() {
+        use ratatui::style::{Color, Modifier};
+        if std::env::var_os("SP_TUI_SHOT").is_none() {
+            return;
+        }
+        let named = |kind: EntityKind, n: usize, name: &str, detail: &str| MediaItem {
+            uri: format!("spotify:{}:{n}", kind.as_str()),
+            kind,
+            name: name.into(),
+            detail: detail.into(),
+            album: (kind == EntityKind::Track).then(|| "Afterhours Atlas".to_string()),
+            duration_ms: (kind == EntityKind::Track).then_some(181_000 + n as u64 * 7_000),
+            ..Default::default()
+        };
+        let tracks: Vec<MediaItem> = [
+            "Glass Harbor",
+            "Paper Lanterns",
+            "Night Drive (Reprise)",
+            "Slow Orbit",
+            "Neon Monsoon",
+            "Half Light",
+            "Copper Wire",
+            "Seventeen Floors",
+            "Saltwater Radio",
+            "Field Notes",
+            "Low Sun, High Windows",
+            "Postcards from the Overpass",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| named(EntityKind::Track, n, name, "Kessler & Vane"))
+        .collect();
+        let mut state = playing(AppState::default());
+        state.library.playlists = Load::Ready(
+            [
+                "Night Drive",
+                "Focus, no words",
+                "Monsoon Tapes",
+                "Sunday Kitchen",
+                "Late Shift",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(n, name)| named(EntityKind::Playlist, n, name, "me"))
+            .collect(),
+        );
+        state.library.albums = Load::Ready(vec![
+            named(EntityKind::Album, 0, "Low Tide Signals", "Mira Solen"),
+            named(EntityKind::Album, 1, "Afterhours Atlas", "Kessler & Vane"),
+        ]);
+        state.library.artists = Load::Ready(vec![
+            named(EntityKind::Artist, 0, "Mira Solen", ""),
+            named(EntityKind::Artist, 1, "Kessler & Vane", ""),
+        ]);
+        state.library.collection = Load::Ready(Collection {
+            uri: "spotify:playlist:0".into(),
+            kind: EntityKind::Playlist,
+            name: "Night Drive".into(),
+            detail: "me".into(),
+            items: tracks.clone(),
+            total: Some(48),
+            ..Default::default()
+        });
+        if let Some(track) = &mut state.playback.track {
+            track.uri = "spotify:track:2".into();
+            track.name = Some("Night Drive (Reprise)".into());
+            track.duration_ms = Some(301_000);
+            track.artists = vec![sp_core::EntityRef {
+                uri: "spotify:artist:1".into(),
+                name: Some("Kessler & Vane".into()),
+            }];
+        }
+        state.playback.anchor = Some(PositionAnchor {
+            position_ms: 134_000,
+            timestamp_ms: 4_000,
+            speed: 1.0,
+        });
+        state.queue.upcoming = tracks[3..6]
+            .iter()
+            .map(|t| sp_core::QueueItem {
+                track: Track {
+                    uri: t.uri.clone(),
+                    name: Some(t.name.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect();
+        // A made-up cover: a slope of two colours with a soft disc.
+        let picture = image::RgbImage::from_fn(256, 256, |x, y| {
+            let (u, v) = (x as f32 / 256.0, y as f32 / 256.0);
+            let t = u * 0.45 + v * 0.55;
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            let mut c = [mix(214.0, 60.0), mix(96.0, 72.0), mix(52.0, 30.0)];
+            for (cx, cy, r, tone) in [
+                (0.68, 0.62, 0.30, [220.0, 130.0, 150.0]),
+                (0.62, 0.40, 0.17, [230.0, 150.0, 110.0]),
+            ] {
+                let d = ((u - cx) * (u - cx) + (v - cy) * (v - cy)).sqrt();
+                let a = ((r - d) / 0.02_f32).clamp(0.0, 1.0) * 0.45;
+                for i in 0..3 {
+                    c[i] += (tone[i] - c[i]) * a;
+                }
+            }
+            image::Rgb([c[0] as u8, c[1] as u8, c[2] as u8])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut ui = Ui {
+            cover: Some(crate::cover::decode("made-up", png.get_ref()).unwrap()),
+            ..Ui::default()
+        };
+        let (width, height) = (140, 44);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &mut ui, &state, 4_000))
+            .unwrap();
+        let css = |color: Color, fallback: &str| match color {
+            Color::Rgb(r, g, b) => format!("rgb({r},{g},{b})"),
+            Color::Black => "#0b0c10".into(),
+            Color::Red | Color::LightRed => "#f0736a".into(),
+            Color::Green | Color::LightGreen => "#7fd88f".into(),
+            Color::Yellow | Color::LightYellow => "#e6c66b".into(),
+            Color::Blue | Color::LightBlue => "#8ab4ff".into(),
+            Color::Magenta | Color::LightMagenta => "#c79bf2".into(),
+            Color::Cyan | Color::LightCyan => "#6fd3e0".into(),
+            Color::Gray => "#b8bcc8".into(),
+            Color::DarkGray => "#6b7080".into(),
+            Color::White => "#f2f3f7".into(),
+            Color::Indexed(n) if n >= 232 => {
+                let level = 8 + u16::from(n - 232) * 10;
+                format!("rgb({level},{level},{level})")
+            }
+            Color::Indexed(n) if n >= 16 => {
+                let n = n - 16;
+                let level = |v: u8| if v == 0 { 0 } else { 55 + u16::from(v) * 40 };
+                format!(
+                    "rgb({},{},{})",
+                    level(n / 36),
+                    level(n / 6 % 6),
+                    level(n % 6)
+                )
+            }
+            _ => fallback.into(),
+        };
+        let buffer = terminal.backend().buffer();
+        let mut page = String::from(
+            "<!doctype html><meta charset=utf-8><style>body{margin:0;background:#0b0c10}\
+             pre{margin:0;padding:14px 16px;display:inline-block;background:#0b0c10;\
+             font:15px/18px Menlo,'DejaVu Sans Mono',monospace;color:#d6d9e0}\
+             span{display:inline-block;width:1ch;height:18px;vertical-align:top}\
+             </style><pre id=screen>",
+        );
+        for y in 0..height {
+            for x in 0..width {
+                let cell = &buffer[(x, y)];
+                let style = cell.style();
+                let (mut fg, mut bg) = (
+                    css(style.fg.unwrap_or(Color::Reset), "#d6d9e0"),
+                    css(style.bg.unwrap_or(Color::Reset), "transparent"),
+                );
+                if style.add_modifier.contains(Modifier::REVERSED) {
+                    std::mem::swap(&mut fg, &mut bg);
+                    if fg == "transparent" {
+                        fg = "#0b0c10".into();
+                    }
+                }
+                let mut extra = String::new();
+                if style.add_modifier.contains(Modifier::BOLD) {
+                    extra.push_str(";font-weight:700");
+                }
+                if style.add_modifier.contains(Modifier::DIM) {
+                    extra.push_str(";opacity:.6");
+                }
+                let symbol = match cell.symbol() {
+                    "<" => "&lt;".to_string(),
+                    "&" => "&amp;".to_string(),
+                    other => other.to_string(),
+                };
+                page.push_str(&format!(
+                    "<span style=\"color:{fg};background:{bg}{extra}\">{symbol}</span>"
+                ));
+            }
+            page.push('\n');
+        }
+        page.push_str("</pre>");
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sp-tui-shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tui.html"), page).unwrap();
+    }
+
     #[test]
     fn the_cover_is_drawn_in_the_largest_size_that_fits() {
         let state = sample_state();

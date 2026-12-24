@@ -1,8 +1,18 @@
 [package]
-name = "sp-core"
-version = "0.1.0"
+name = "dino-spotify-core"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+description = "Domain model, state and the core actor of rustify, a Spotify client"
+
+[lib]
+name = "sp_core"
 
 [dependencies]
 serde.workspace = true

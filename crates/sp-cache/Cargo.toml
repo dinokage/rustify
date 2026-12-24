@@ -1,9 +1,18 @@
 [package]
-name = "sp-cache"
-version = "0.1.0"
+name = "dino-spotify-cache"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
 description = "Local SQLite store for spotify-rust"
+
+[lib]
+name = "sp_cache"
 
 [dependencies]
 rusqlite.workspace = true

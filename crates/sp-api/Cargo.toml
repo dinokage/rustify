@@ -1,8 +1,18 @@
 [package]
-name = "sp-api"
-version = "0.1.0"
+name = "dino-spotify-api"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+description = "Typed Spotify Web API client used by rustify"
+
+[lib]
+name = "sp_api"
 
 [features]
 default = ["sp-auth"]

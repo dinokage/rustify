@@ -3,19 +3,27 @@ resolver = "3"
 members = ["crates/sp-core", "crates/sp-soloist", "crates/sp-auth", "crates/sp-api", "crates/sp-app", "crates/sp-cache", "crates/sp-cli", "crates/sp-gui", "crates/sp-lyrics", "crates/sp-os", "crates/sp-tui"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
+repository = "https://github.com/dinokage/rustify"
+readme = "README.md"
+keywords = ["spotify", "music", "player", "tui", "gui"]
+categories = ["multimedia::audio"]
+license = "MIT OR Apache-2.0"
+authors = ["Dinesh Yerra"]
 
 [workspace.dependencies]
-# Internal crates
-sp-core = { path = "crates/sp-core" }
-sp-soloist = { path = "crates/sp-soloist" }
-sp-auth = { path = "crates/sp-auth" }
-sp-api = { path = "crates/sp-api" }
-sp-app = { path = "crates/sp-app" }
-sp-cache = { path = "crates/sp-cache" }
-sp-lyrics = { path = "crates/sp-lyrics" }
-sp-os = { path = "crates/sp-os" }
+# Internal crates. Published as dino-spotify-*; the code keeps the short
+# sp_* names (each crate sets its library name).
+sp-core = { package = "dino-spotify-core", path = "crates/sp-core", version = "0.1.0" }
+sp-soloist = { package = "dino-spotify-soloist", path = "crates/sp-soloist", version = "0.1.0" }
+sp-auth = { package = "dino-spotify-auth", path = "crates/sp-auth", version = "0.1.0" }
+sp-api = { package = "dino-spotify-api", path = "crates/sp-api", version = "0.1.0" }
+sp-app = { package = "dino-spotify-app", path = "crates/sp-app", version = "0.1.0" }
+sp-cache = { package = "dino-spotify-cache", path = "crates/sp-cache", version = "0.1.0" }
+sp-lyrics = { package = "dino-spotify-lyrics", path = "crates/sp-lyrics", version = "0.1.0" }
+sp-os = { package = "dino-spotify-os", path = "crates/sp-os", version = "0.1.0" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

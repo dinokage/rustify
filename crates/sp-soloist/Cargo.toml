@@ -1,8 +1,18 @@
 [package]
-name = "sp-soloist"
-version = "0.1.0"
+name = "dino-spotify-soloist"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+description = "Supervisor and WebSocket client for the Spotify Soloist playback engine"
+
+[lib]
+name = "sp_soloist"
 
 [dependencies]
 sp-core.workspace = true

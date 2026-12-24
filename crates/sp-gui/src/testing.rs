@@ -184,6 +184,96 @@ pub fn sample() -> AppState {
 
 const SIZE: (f32, f32) = (1280.0, 800.0);
 
+/// `state` with a made-up cover on everything, artists on what is playing
+/// and lyrics that read like lyrics. Only for the pictures.
+fn dressed(mut state: AppState) -> AppState {
+    use sp_core::{CoverImage, CoverSize, EntityRef};
+    fn art(item: &mut MediaItem) {
+        // Tracks of one album share its cover.
+        let of = match (&item.album, item.kind) {
+            (Some(album), EntityKind::Track) => album.clone(),
+            _ => item.uri.clone(),
+        };
+        item.image
+            .get_or_insert(format!("made-up:{of}:{}", item.name.len() % 3));
+    }
+    fn each(list: &mut Load<Vec<MediaItem>>) {
+        if let Load::Ready(items) = list {
+            items.iter_mut().for_each(art);
+        }
+    }
+    let library = &mut state.library;
+    each(&mut library.playlists);
+    each(&mut library.albums);
+    each(&mut library.artists);
+    if let Load::Ready(collection) = &mut library.collection {
+        collection.image.get_or_insert("made-up:collection".into());
+        collection.items.iter_mut().for_each(art);
+    }
+    if let Load::Ready(found) = &mut library.search {
+        for list in [
+            &mut found.tracks,
+            &mut found.albums,
+            &mut found.artists,
+            &mut found.playlists,
+        ] {
+            list.iter_mut().for_each(art);
+        }
+    }
+    if let Load::Ready(home) = &mut library.home {
+        for list in [
+            &mut home.recent,
+            &mut home.top_tracks,
+            &mut home.top_artists,
+        ] {
+            list.iter_mut().for_each(art);
+        }
+    }
+    if let Load::Ready(lyrics) = &mut library.lyrics {
+        let words = [
+            "Streetlights fold into the river",
+            "Engines hum a lower key",
+            "Every window keeps a secret",
+            "Every mile gives one to me",
+            "",
+            "Hold the wheel and let it wander",
+            "Past the last of the cafes",
+            "We were only ever passing",
+            "Through the middle of the haze",
+            "",
+            "Night drive, slow tide",
+            "Carry me the long way home",
+        ];
+        for (line, text) in lyrics.lines.iter_mut().zip(words) {
+            line.text = text.into();
+        }
+    }
+    let covers = |uri: &str| {
+        vec![CoverImage {
+            url: format!("made-up:{uri}"),
+            size: CoverSize::Default,
+        }]
+    };
+    let artists = vec![EntityRef {
+        uri: "spotify:artist:1".into(),
+        name: Some("Kessler & Vane".into()),
+    }];
+    if let Some(track) = &mut state.playback.track {
+        track.covers = covers("Afterhours Atlas");
+        track.artists = artists.clone();
+    }
+    for entry in state
+        .queue
+        .upcoming
+        .iter_mut()
+        .chain(state.queue.previous.iter_mut())
+    {
+        entry.track.covers = covers("Afterhours Atlas");
+        entry.track.artists = artists.clone();
+    }
+    state
+}
+
 fn harness(
     view: View,
     state: AppState,
@@ -193,12 +283,20 @@ fn harness(
 ) -> Window {
     let mut builder = Harness::builder().with_size(vec2(size.0, size.1));
     if render {
-        builder = builder.wgpu();
+        // Twice the pixels, so the pictures stay sharp on a dense screen.
+        builder = builder.wgpu().with_pixels_per_point(2.0);
     }
+    // A picture of the window gets covers and words worth looking at; the
+    // tests of behaviour keep the plain state they were written against.
+    let state = if render { dressed(state) } else { state };
     let world = World {
         view,
         sent: Vec::new(),
-        images: Images::disabled(),
+        images: if render {
+            Images::painted()
+        } else {
+            Images::disabled()
+        },
         config: Config::default(),
         save_config: false,
     };

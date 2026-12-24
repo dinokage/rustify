@@ -13,14 +13,14 @@ Read `PRD.md` and `ARCHITECTURE.md` before proposing structural changes or addin
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p sp-cli -- <subcommand>      # see ARCHITECTURE.md §3.5
-cargo run -p sp-tui                      # see ARCHITECTURE.md §3.6; needs a real terminal
-cargo run -p sp-gui                      # see ARCHITECTURE.md §3.9; opens a window
-SP_GUI_SHOTS=1 cargo test -p sp-gui      # writes each tab to target/sp-gui-shots/*.png (needs a GPU)
+cargo run -p dino-spotify-cli -- <subcommand>      # see ARCHITECTURE.md §3.5
+cargo run -p dino-spotify-tui                      # see ARCHITECTURE.md §3.6; needs a real terminal
+cargo run -p dino-spotify-gui                      # see ARCHITECTURE.md §3.9; opens a window
+SP_GUI_SHOTS=1 cargo test -p dino-spotify-gui      # writes each tab to target/sp-gui-shots/*.png (needs a GPU)
 ```
 - All three checks must pass before work is called done; the workspace currently builds with zero warnings — keep it that way.
 - Do **not** run `cargo install --path .` at the root (virtual workspace, no root package).
-- `cargo test` does not rebuild `target/debug/sp-cli`; run `cargo build -p sp-cli` before trying the binary by hand.
+- `cargo test` does not rebuild `target/debug/sp-cli`; run `cargo build -p dino-spotify-cli` before trying the binary by hand.
 
 ### Working next to a live daemon
 The user usually has Soloist running and is listening to music.

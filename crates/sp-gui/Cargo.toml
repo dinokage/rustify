@@ -1,9 +1,19 @@
 [package]
-name = "sp-gui"
-version = "0.1.0"
+name = "dino-spotify-gui"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
 description = "Desktop UI for spotify-rust"
+
+[[bin]]
+name = "sp-gui"
+path = "src/main.rs"
 
 [dependencies]
 sp-core.workspace = true

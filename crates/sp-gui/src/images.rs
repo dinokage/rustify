@@ -35,6 +35,9 @@ pub struct Images {
     done_tx: mpsc::Sender<Loaded>,
     done_rx: mpsc::Receiver<Loaded>,
     frame: u64,
+    /// Make up a picture for every address instead of fetching one.
+    #[cfg(test)]
+    painted: bool,
 }
 
 /// Decodes, scales down, and works out the picture's average colour.
@@ -62,6 +65,60 @@ fn decode(bytes: &[u8], edge: u32) -> Result<(egui::ColorImage, Color32), String
     ))
 }
 
+/// An abstract cover made from the address alone: a two-colour slope with
+/// a few soft discs, different for every address and the same every time.
+#[cfg(test)]
+fn made_up(url: &str, edge: usize) -> (egui::ColorImage, Color32) {
+    use egui::ecolor::Hsva;
+    let mut seed = url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % 10_000) as f32 / 10_000.0
+    };
+    let hue = next();
+    let colour = |h: f32, s: f32, v: f32| Hsva::new(h.rem_euclid(1.0), s, v, 1.0).to_rgb();
+    let from = colour(hue, 0.55 + next() * 0.25, 0.80);
+    let to = colour(hue + 0.10 + next() * 0.18, 0.70, 0.30);
+    let discs: Vec<([f32; 2], f32, [f32; 3])> = (0..3)
+        .map(|n| {
+            let centre = [next(), next()];
+            let radius = 0.18 + next() * 0.30;
+            let tone = colour(hue - 0.08 * (n as f32 + 1.0), 0.45, 0.95);
+            (centre, radius, tone)
+        })
+        .collect();
+    let mut pixels = Vec::with_capacity(edge * edge);
+    let mut sum = [0.0_f32; 3];
+    for y in 0..edge {
+        for x in 0..edge {
+            let (u, v) = (x as f32 / edge as f32, y as f32 / edge as f32);
+            let t = (u * 0.45 + v * 0.55).clamp(0.0, 1.0);
+            let mut c = [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * t);
+            for (centre, radius, tone) in &discs {
+                let d = ((u - centre[0]).powi(2) + (v - centre[1]).powi(2)).sqrt();
+                let a = ((radius - d) / 0.02).clamp(0.0, 1.0) * 0.22;
+                c = [0, 1, 2].map(|i| c[i] + (tone[i] - c[i]) * a);
+            }
+            for i in 0..3 {
+                sum[i] += c[i];
+            }
+            let byte = |f: f32| (f.clamp(0.0, 1.0) * 255.0) as u8;
+            pixels.push(Color32::from_rgb(byte(c[0]), byte(c[1]), byte(c[2])));
+        }
+    }
+    let n = (edge * edge) as f32;
+    let tint = Color32::from_rgb(
+        (sum[0] / n * 255.0) as u8,
+        (sum[1] / n * 255.0) as u8,
+        (sum[2] / n * 255.0) as u8,
+    );
+    (egui::ColorImage::new([edge, edge], pixels), tint)
+}
+
 impl Images {
     pub fn new(covers: Option<Covers>, runtime: tokio::runtime::Handle) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
@@ -71,6 +128,8 @@ impl Images {
             done_tx,
             done_rx,
             frame: 0,
+            #[cfg(test)]
+            painted: false,
         }
     }
 
@@ -85,6 +144,17 @@ impl Images {
             done_tx,
             done_rx,
             frame: 0,
+            painted: false,
+        }
+    }
+
+    /// A store that makes up a picture for every address, so that the
+    /// screenshots show covers without fetching anybody's artwork.
+    #[cfg(test)]
+    pub fn painted() -> Self {
+        Self {
+            painted: true,
+            ..Self::disabled()
         }
     }
 
@@ -97,6 +167,18 @@ impl Images {
             }
             Some(Entry::Loading | Entry::Failed) => return None,
             None => {}
+        }
+        #[cfg(test)]
+        if self.painted {
+            let (image, tint) = made_up(url, edge.min(240) as usize);
+            let texture = ctx.load_texture(&key, image, egui::TextureOptions::LINEAR);
+            let ready = Entry::Ready {
+                texture: texture.clone(),
+                tint,
+                used: self.frame,
+            };
+            self.entries.insert(key, ready);
+            return Some(texture);
         }
         let (covers, runtime) = self.source.clone()?;
         self.entries.insert(key.clone(), Entry::Loading);
