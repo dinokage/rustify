@@ -11,7 +11,7 @@ const WIDTH: f32 = 720.0;
 /// Days left at which the Soloist build expiry is shown as a warning.
 const EXPIRY_WARNING_DAYS: u32 = 14;
 
-const SHORTCUTS: [(&str, &str); 10] = [
+const SHORTCUTS: [(&str, &str); 11] = [
     ("Space", "Play or pause"),
     ("N / B", "Next / previous track"),
     ("Left / Right", "Seek 5 seconds"),
@@ -20,6 +20,7 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ("R", "Repeat"),
     ("/ or Cmd-F", "Search"),
     ("F", "Full-window now playing"),
+    ("M", "Mini player"),
     ("Cmd-[ / Cmd-]", "Back / forward"),
     ("Esc", "Dismiss an error, or leave the full-window view"),
 ];

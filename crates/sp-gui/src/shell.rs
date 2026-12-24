@@ -170,13 +170,49 @@ fn shortcuts(ui: &Ui, view: &mut View, out: &mut Vec<AppCommand>) {
     if plain(Key::F) {
         view.fullscreen = !view.fullscreen;
     }
+    if plain(Key::M) {
+        view.mini = !view.mini;
+    }
 }
 
 /// Draws the window. The intents the user's input stands for are pushed to
 /// `cx.out`.
+/// The smallest the full window may be made.
+pub const MIN_SIZE: Vec2 = Vec2::new(820.0, 520.0);
+
+/// Resizes the window when the mini player is entered or left.
+fn fit_window(ui: &Ui, view: &mut View) {
+    use egui::{ViewportCommand, WindowLevel};
+    let ctx = ui.ctx();
+    match (view.mini, view.before_mini) {
+        (true, None) => {
+            let now = ctx.input(|i| i.viewport().inner_rect.map(|rect| rect.size()));
+            view.before_mini = Some(now.unwrap_or(Vec2::new(1280.0, 800.0)));
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(player::MINI_SIZE));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(player::MINI_SIZE));
+            // A mini player is for keeping in view over other windows.
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        }
+        (false, Some(size)) => {
+            view.before_mini = None;
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MIN_SIZE));
+        }
+        _ => {}
+    }
+}
+
 pub fn draw(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
     cx.images.poll(ui.ctx());
     shortcuts(ui, view, cx.out);
+    fit_window(ui, view);
+    if view.mini {
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(PANEL).inner_margin(Margin::same(16)))
+            .show(ui, |ui| player::mini(ui, view, cx));
+        return;
+    }
     let bar =
         |fill: Color32, x: i8, y: i8| Frame::NONE.fill(fill).inner_margin(Margin::symmetric(x, y));
     let wide = ui.available_width() >= PANEL_MIN_WIDTH;
@@ -294,6 +330,16 @@ mod tests {
         window.key_press(Key::Escape);
         assert!(sent(&mut window).is_empty());
         assert!(!window.state().view.fullscreen);
+        // M shrinks the window to the mini player and back.
+        window.key_press(Key::M);
+        sent(&mut window);
+        assert!(window.state().view.mini);
+        assert!(window.query_by_label("Late Shift").is_none());
+        assert!(window.state().view.before_mini.is_some());
+        window.key_press(Key::M);
+        sent(&mut window);
+        assert!(!window.state().view.mini && window.state().view.before_mini.is_none());
+        assert!(window.query_by_label("Late Shift").is_some());
     }
 
     /// Writes every page to `target/sp-gui-shots/`. It compares nothing.

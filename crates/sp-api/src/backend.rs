@@ -349,6 +349,36 @@ async fn collection<T: TokenSource>(
             out.next_offset = albums.next_offset();
             out.items = albums.items.iter().filter_map(album_item).collect();
         }
+        EntityKind::Audiobook => {
+            let page = client.audiobook(uri).await?;
+            let book = &page.book;
+            out.name = book.name.clone();
+            out.detail = book
+                .authors
+                .iter()
+                .map(|author| author.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.image = image(&book.images);
+            if let Some(chapters) = &page.chapters {
+                out.total = chapters.total.or(book.total_chapters);
+                out.next_offset = None;
+                out.items = chapters
+                    .items
+                    .iter()
+                    .filter_map(|chapter| {
+                        Some(MediaItem {
+                            uri: chapter.uri.clone()?,
+                            // A chapter plays as an episode.
+                            kind: EntityKind::Episode,
+                            name: chapter.name.clone(),
+                            duration_ms: chapter.duration_ms,
+                            ..MediaItem::default()
+                        })
+                    })
+                    .collect();
+            }
+        }
         EntityKind::Show => {
             let page = client.show(uri).await?;
             let show = &page.show;

@@ -110,6 +110,45 @@ async fn a_later_page_is_fetched_from_the_items_endpoint() {
 }
 
 #[tokio::test]
+async fn an_audiobook_opens_with_its_chapters_as_playable_episodes() {
+    let body = r#"{"type":"audiobook","uri":"spotify:audiobook:7iHfbu1YPACw6oZPAFJtqe","name":"A Book",
+        "authors":[{"name":"An Author"},{"name":"Another"}],"total_chapters":2,
+        "images":[{"url":"https://i.scdn.co/image/abc","width":300,"height":300}],
+        "chapters":{"total":2,"items":[
+            {"type":"chapter","uri":"spotify:episode:0Q86acNRm6V9GYx55SXKwf","name":"One","chapter_number":0,"duration_ms":1000},
+            {"type":"chapter","uri":null,"name":"Unplayable"}]}}"#;
+    let server = MockServer::always(MockResponse::json(body)).await;
+    let (client, _) = client_for(&server);
+    let mut backend = backend::spawn(client);
+    let response = ask(
+        &mut backend,
+        4,
+        ApiRequestKind::Collection {
+            uri: "spotify:audiobook:7iHfbu1YPACw6oZPAFJtqe".into(),
+            offset: 0,
+        },
+    )
+    .await;
+    let Ok(ApiData::Collection(book)) = response.result else {
+        panic!("expected a collection, got {:?}", response.result);
+    };
+    assert_eq!(book.kind, EntityKind::Audiobook);
+    assert_eq!(
+        (book.name.as_str(), book.detail.as_str()),
+        ("A Book", "An Author, Another")
+    );
+    assert_eq!(book.image.as_deref(), Some("https://i.scdn.co/image/abc"));
+    // The chapter without a URI is left out.
+    assert_eq!(book.items.len(), 1);
+    assert_eq!(book.items[0].kind, EntityKind::Episode);
+    assert_eq!(book.items[0].duration_ms, Some(1000));
+    assert_eq!(
+        server.single().line(),
+        "GET /audiobooks/7iHfbu1YPACw6oZPAFJtqe"
+    );
+}
+
+#[tokio::test]
 async fn an_exhausted_quota_is_reported_with_its_wait() {
     let server = MockServer::always(
         MockResponse::new(429, fixture("error_429_quota.json")).header("Retry-After", "120"),

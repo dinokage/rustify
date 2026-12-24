@@ -413,7 +413,11 @@ impl Ui {
     fn activate_main(&mut self, state: &AppState, out: &mut Vec<AppCommand>) {
         match self.entry(self.main_sel(), state) {
             Some(Entry::Media { uri, kind }) => match kind {
-                EntityKind::Playlist | EntityKind::Album | EntityKind::Artist => {
+                EntityKind::Playlist
+                | EntityKind::Album
+                | EntityKind::Artist
+                | EntityKind::Show
+                | EntityKind::Audiobook => {
                     self.open(uri, out);
                 }
                 _ => out.push(AppCommand::Play { uri }),

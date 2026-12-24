@@ -682,7 +682,8 @@ impl CoreActor {
                 EntityKind::Playlist
                 | EntityKind::Album
                 | EntityKind::Artist
-                | EntityKind::Show => Ok(uri),
+                | EntityKind::Show
+                | EntityKind::Audiobook => Ok(uri),
                 kind => Err(format!("a {} cannot be opened", kind.as_str())),
             })
             .and_then(|uri| {

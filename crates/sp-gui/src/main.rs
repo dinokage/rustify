@@ -10,6 +10,7 @@ mod sidebar;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod tray;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -40,6 +41,9 @@ struct Cli {
     /// Playing display.
     #[arg(long)]
     no_media_keys: bool,
+    /// Do not add an item to the menu bar.
+    #[arg(long)]
+    no_tray: bool,
     /// Log more to the log file (-v info, -vv debug, -vvv trace).
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -76,6 +80,7 @@ struct Gui {
     view: nav::View,
     images: Images,
     media_keys: Option<MediaKeys>,
+    tray: Option<tray::Tray>,
     config: Config,
     /// Where the configuration was loaded from, if not the default place.
     config_path: Option<PathBuf>,
@@ -122,7 +127,11 @@ impl Gui {
                 .ok()
             })
             .flatten();
+        let tray = (!cli.no_tray)
+            .then(|| tray::Tray::start(app.core.clone(), cc.egui_ctx.clone()))
+            .flatten();
         Self {
+            tray,
             images: Images::new(sp_app::covers(), runtime.clone()),
             app,
             runtime,
@@ -140,6 +149,9 @@ impl eframe::App for Gui {
         let now = now_unix_ms();
         if let Some(keys) = &mut self.media_keys {
             keys.update(&state, now);
+        }
+        if let Some(tray) = &mut self.tray {
+            tray.show_track(state.playback.track.as_ref().map(|t| t.display_name()));
         }
         let (mut out, mut save) = (Vec::new(), false);
         let mut cx = nav::Cx {
@@ -192,7 +204,7 @@ fn main() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title(sp_core::APP_NAME)
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([820.0, 520.0]),
+            .with_min_inner_size(shell::MIN_SIZE),
         ..Default::default()
     };
     eframe::run_native(

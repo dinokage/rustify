@@ -54,6 +54,7 @@ fn kind_label(collection: &Collection) -> &'static str {
     match collection.kind {
         EntityKind::Album => "ALBUM",
         EntityKind::Show => "PODCAST",
+        EntityKind::Audiobook => "AUDIOBOOK",
         _ => "PLAYLIST",
     }
 }
@@ -388,7 +389,7 @@ pub fn show(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
     let liked = collection.uri == LIKED_SONGS_URI;
     let playlist = collection.kind == EntityKind::Playlist && !liked;
     // Albums show one cover for all tracks; playlists show each track's.
-    let with_art = collection.kind != EntityKind::Album;
+    let with_art = !matches!(collection.kind, EntityKind::Album | EntityKind::Audiobook);
     let with_dates = collection.items.iter().any(|i| i.added_at.is_some());
 
     banner(ui, collection, cx);

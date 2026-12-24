@@ -18,9 +18,9 @@ use crate::error::{
 };
 use crate::library::{LIBRARY_MAX_URIS, chunk_uris};
 use crate::models::{
-    Album, AlbumGroup, Artist, CursorPage, Device, DevicesResponse, FollowedArtistsResponse, Page,
-    PlayHistory, Playlist, PlaylistEntry, SavedAlbum, SavedTrack, SearchResults, ShowPage,
-    SnapshotResponse, Track, User,
+    Album, AlbumGroup, Artist, AudiobookPage, CursorPage, Device, DevicesResponse,
+    FollowedArtistsResponse, Page, PlayHistory, Playlist, PlaylistEntry, SavedAlbum, SavedTrack,
+    SearchResults, ShowPage, SnapshotResponse, Track, User,
 };
 use crate::token::TokenSource;
 
@@ -543,6 +543,12 @@ impl<T: TokenSource> ApiClient<T> {
         }
         self.get_json(&format!("/artists/{id}/albums"), &params)
             .await
+    }
+
+    /// `GET /audiobooks/{id}` (embeds the first page of `chapters`).
+    pub async fn audiobook(&self, book: &str) -> Result<AudiobookPage, ApiError> {
+        let id = entity_id(EntityKind::Audiobook, book)?;
+        self.get_json(&format!("/audiobooks/{id}"), &[]).await
     }
 
     /// `GET /shows/{id}` (embeds the first page of `episodes`).

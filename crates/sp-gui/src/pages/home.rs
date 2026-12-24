@@ -21,7 +21,7 @@ pub struct State {
 
 /// What a click on a card or tile does: containers open, the rest plays.
 pub fn activate(view: &mut View, cx: &mut Cx<'_>, item: &MediaItem) {
-    if is_container(item.kind) || item.kind == EntityKind::Show {
+    if is_container(item.kind) {
         view.open(&item.uri, cx.out);
     } else {
         cx.out.push(AppCommand::Play {

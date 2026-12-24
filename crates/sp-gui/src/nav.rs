@@ -31,6 +31,11 @@ pub struct View {
     pub show_now_playing: bool,
     /// The full-window Now Playing view covers the main area.
     pub fullscreen: bool,
+    /// The window is shrunk to the mini player.
+    pub mini: bool,
+    /// The window size to go back to from the mini player; set while the
+    /// mini player is what the window was last resized for.
+    pub before_mini: Option<eframe::egui::Vec2>,
     /// A start-up problem worth keeping on screen (e.g. no client id).
     pub notice: Option<String>,
     pub home: home::State,
@@ -53,6 +58,8 @@ impl Default for View {
             forward: Vec::new(),
             show_now_playing: true,
             fullscreen: false,
+            mini: false,
+            before_mini: None,
             notice: None,
             home: Default::default(),
             collection: Default::default(),

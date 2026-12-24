@@ -384,6 +384,9 @@ fn extras(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32, compact: bo
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            if link(ui, "Mini", false) {
+                view.mini = true;
+            }
             if link(ui, "Panel", view.show_now_playing) {
                 view.show_now_playing = !view.show_now_playing;
             }
@@ -443,10 +446,81 @@ fn extras(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32, compact: bo
     );
 }
 
+/// The size the window takes as a mini player.
+pub const MINI_SIZE: Vec2 = vec2(400.0, 132.0);
+
+/// The whole window as a mini player: the cover, the titles, the transport
+/// and a slim scrubber.
+pub fn mini(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
+    let playback = &cx.state.playback;
+    let track = playback.track.as_ref();
+    ui.horizontal(|ui| {
+        let (art, _) = ui.allocate_exact_size(Vec2::splat(100.0), Sense::hover());
+        let texture = track
+            .and_then(|t| t.cover(CoverSize::Default))
+            .and_then(|cover| cx.images.get(ui.ctx(), &cover.url));
+        picture(ui, art, texture.as_ref(), 8);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let (text, _) =
+                ui.allocate_exact_size(vec2(ui.available_width() - 4.0, 38.0), Sense::hover());
+            match track {
+                Some(track) => {
+                    text_in(ui, text, Align2::LEFT_TOP, track.display_name(), 14.5, FG);
+                    text_in(
+                        ui,
+                        text,
+                        Align2::LEFT_BOTTOM,
+                        &track.artist_line(),
+                        12.5,
+                        DIM,
+                    );
+                }
+                None => text_in(ui, text, Align2::LEFT_CENTER, "Nothing playing", 13.5, DIM),
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if icon_button(ui, Icon::Previous, 28.0, None, "Previous") {
+                    cx.out.push(AppCommand::Previous);
+                }
+                let icon = if playback.status.is_active() {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                };
+                if icon_button(ui, icon, 34.0, Some(ACCENT), "Play / pause") {
+                    cx.out.push(AppCommand::TogglePlayPause);
+                }
+                if icon_button(ui, Icon::Next, 28.0, None, "Next") {
+                    cx.out.push(AppCommand::Next);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if link(ui, "Expand", false) {
+                        view.mini = false;
+                    }
+                });
+            });
+            let duration = playback.duration_ms().filter(|d| *d > 0);
+            let position = cx.state.progress_ms(cx.now_ms);
+            let ratio = duration.map_or(0.0, |d| position as f32 / d as f32);
+            let width = ui.available_width() - 4.0;
+            if let (Some(to), Some(duration)) = (
+                slim_slider(ui, "Position", ratio, width, duration.is_some()),
+                duration,
+            ) {
+                cx.out.push(AppCommand::Seek {
+                    position_ms: (to * duration as f32) as u64,
+                });
+            }
+        });
+    });
+}
+
 pub fn show(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
     let total = ui.available_width();
     let compact = total < COMPACT;
-    let right = if compact { 250.0 } else { 350.0 };
+    let right = if compact { 290.0 } else { 390.0 };
     let left = (total * 0.27).clamp(190.0, 360.0);
     let centre = (total - left - right - 16.0).max(200.0);
     ui.horizontal(|ui| {
@@ -532,10 +606,38 @@ mod tests {
     }
 
     #[test]
+    fn the_mini_player_keeps_the_transport_and_can_be_left() {
+        let view = View {
+            mini: true,
+            ..View::default()
+        };
+        let size = (MINI_SIZE.x, MINI_SIZE.y);
+        let mut window = part(view, sample(), false, size, mini);
+        assert!(sent(&mut window).is_empty());
+        window.get_by_label("Next").click();
+        assert_eq!(sent(&mut window), vec![AppCommand::Next]);
+        window.get_by_label("Play / pause").click();
+        assert_eq!(sent(&mut window), vec![AppCommand::TogglePlayPause]);
+        window.get_by_label("Expand").click();
+        sent(&mut window);
+        assert!(!window.state().view.mini);
+        // And the full bar has the way in.
+        let mut full = bar(1280.0, false);
+        full.get_by_label("Mini").click();
+        sent(&mut full);
+        assert!(full.state().view.mini);
+    }
+
+    #[test]
     fn player_shot() {
         if shots_wanted() {
             shot(&mut bar(1280.0, true), "player");
             shot(&mut bar(820.0, true), "player_narrow");
+            let size = (MINI_SIZE.x, MINI_SIZE.y);
+            shot(
+                &mut part(View::default(), sample(), true, size, mini),
+                "player_mini",
+            );
         }
     }
 }

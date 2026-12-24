@@ -719,6 +719,32 @@ pub struct ShowPage {
     pub episodes: Option<Page<Episode>>,
 }
 
+/// One chapter of an audiobook. Its URI is an episode URI.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Chapter {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub chapter_number: Option<u32>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_opt_vec")]
+    pub images: Option<Vec<Image>>,
+}
+
+/// `GET /audiobooks/{id}`: the book with the first page of its chapters.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AudiobookPage {
+    #[serde(flatten)]
+    pub book: Audiobook,
+    #[serde(default)]
+    pub chapters: Option<Page<Chapter>>,
+}
+
 /// One entry of `GET /me/tracks` (the user's liked songs).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SavedTrack {

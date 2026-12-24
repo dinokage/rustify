@@ -223,10 +223,16 @@ pub fn load_note<T>(ui: &mut Ui, load: &Load<T>, idle: &str) -> bool {
     true
 }
 
+/// Whether an item is something to open (a page of its own) and not
+/// something to play.
 pub fn is_container(kind: EntityKind) -> bool {
     matches!(
         kind,
-        EntityKind::Playlist | EntityKind::Album | EntityKind::Artist
+        EntityKind::Playlist
+            | EntityKind::Album
+            | EntityKind::Artist
+            | EntityKind::Show
+            | EntityKind::Audiobook
     )
 }
 
@@ -239,10 +245,11 @@ pub fn header(ui: &mut Ui, title: &str, meta: &str) {
 }
 
 pub fn collection_meta(collection: &Collection) -> String {
-    let unit = if collection.kind == EntityKind::Artist {
-        "albums"
-    } else {
-        "tracks"
+    let unit = match collection.kind {
+        EntityKind::Artist => "albums",
+        EntityKind::Show => "episodes",
+        EntityKind::Audiobook => "chapters",
+        _ => "tracks",
     };
     let count = match collection.total {
         Some(total) if usize::try_from(total).is_ok_and(|t| t > collection.items.len()) => {
