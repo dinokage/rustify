@@ -339,6 +339,19 @@ pub fn icon_button(
     response.clicked()
 }
 
+/// A transport symbol drawn dim, for a control that can do less than usual
+/// right now. `name` is what it is called; `hint` says what it will do.
+pub fn dim_icon_button(ui: &mut Ui, icon: Icon, diameter: f32, name: &str, hint: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if response.hovered() {
+        ui.painter()
+            .circle_filled(rect.center(), diameter / 2.0, HOVER);
+    }
+    paint_icon(ui.painter(), rect.shrink(diameter * 0.32), icon, DIM);
+    response.on_hover_text(hint).clicked()
+}
+
 /// A small dim heading above a group, in capitals.
 pub fn section_heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).color(DIM));

@@ -25,6 +25,19 @@ pub struct State {
     before_mute: Option<u8>,
 }
 
+/// The Previous button. With no track before this one it can only restart
+/// it, and is drawn dim to say so.
+fn previous_button(ui: &mut Ui, cx: &Cx<'_>, diameter: f32) -> bool {
+    let state = cx.state;
+    let has_previous = state.playback.actions.skip_prev || !state.queue.previous.is_empty();
+    if has_previous {
+        icon_button(ui, Icon::Previous, diameter, None, "Previous")
+    } else {
+        let hint = "Restart this track (nothing was played before it)";
+        dim_icon_button(ui, Icon::Previous, diameter, "Previous", hint)
+    }
+}
+
 /// A loudspeaker, crossed out when muted.
 fn paint_speaker(painter: &egui::Painter, rect: Rect, muted: bool, color: Color32) {
     let c = rect.center();
@@ -166,7 +179,7 @@ fn transport(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>, width: f32) {
                 if mode_button(ui, "shuffle", hint, shuffle, paint_shuffle).clicked() {
                     cx.out.push(AppCommand::ToggleShuffle);
                 }
-                if icon_button(ui, Icon::Previous, 30.0, None, "Previous") {
+                if previous_button(ui, cx, 30.0) {
                     cx.out.push(AppCommand::Previous);
                 }
                 let icon = if playback.status.is_active() {
@@ -425,7 +438,7 @@ pub fn mini(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if icon_button(ui, Icon::Previous, 28.0, None, "Previous") {
+                if previous_button(ui, cx, 28.0) {
                     cx.out.push(AppCommand::Previous);
                 }
                 let icon = if playback.status.is_active() {

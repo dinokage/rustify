@@ -61,6 +61,9 @@ pub struct CoreActor {
     api_responses: Option<mpsc::Receiver<ApiResponse>>,
     next_request_id: u64,
     pending: Pending,
+    /// A step back that is half done: the track that was restarted and when,
+    /// waiting for the engine to confirm before the second skip is sent.
+    stepping_back: Option<(String, u64)>,
 }
 
 /// Ids of the Web API requests whose answers are still wanted. An answer
@@ -112,6 +115,7 @@ impl CoreActor {
             api_responses: None,
             next_request_id: 0,
             pending: Pending::default(),
+            stepping_back: None,
         };
         (
             actor,
@@ -193,10 +197,65 @@ impl CoreActor {
             PlayerEvent::StateInvalidated => Some(PlayerCommand::GetState),
             _ => None,
         };
+        let positional = matches!(
+            event,
+            PlayerEvent::PositionSync(_) | PlayerEvent::PlaybackSnapshot(_)
+        );
+        let broken = matches!(event, PlayerEvent::Error { .. } | PlayerEvent::Status(_));
         self.state.apply(event);
         self.refresh_lyrics();
         if let Some(command) = follow_up {
             self.dispatch(command).await;
+        }
+        self.finish_step_back(positional, broken).await;
+    }
+
+    /// "Previous" as people mean it: the track before this one.
+    ///
+    /// The engine's own skip restarts a track that is more than a few
+    /// seconds in, and only a second skip from near the start goes back; two
+    /// skips sent close together both restart. So past the start the skip is
+    /// sent, and the second one follows when the engine has reported the
+    /// restart (see `finish_step_back`).
+    async fn previous(&mut self) {
+        let now = (self.clock)();
+        if let Some((_, started)) = &self.stepping_back
+            && now.saturating_sub(*started) <= STEP_BACK_TIMEOUT_MS
+        {
+            // A step back is under way; a second press must not skip twice.
+            return;
+        }
+        let has_previous =
+            self.state.playback.actions.skip_prev || !self.state.queue.previous.is_empty();
+        let past_start = self.state.progress_ms(now) > NEAR_START_MS;
+        self.stepping_back = match &self.state.playback.track {
+            Some(track) if has_previous && past_start => Some((track.uri.clone(), now)),
+            // Near the start one skip goes back; with nothing before this
+            // track, restarting is all there is.
+            _ => None,
+        };
+        self.dispatch(PlayerCommand::SkipPrev).await;
+    }
+
+    /// Sends the second skip of a step back once the engine has restarted
+    /// the track, and gives the step up if anything else happened first.
+    async fn finish_step_back(&mut self, positional: bool, broken: bool) {
+        let Some((uri, started)) = &self.stepping_back else {
+            return;
+        };
+        let now = (self.clock)();
+        let same_track = self
+            .state
+            .playback
+            .track
+            .as_ref()
+            .is_some_and(|track| track.uri == *uri);
+        let expired = now.saturating_sub(*started) > STEP_BACK_TIMEOUT_MS;
+        if broken || expired || !same_track {
+            self.stepping_back = None;
+        } else if positional && self.state.progress_ms(now) <= NEAR_START_MS {
+            self.stepping_back = None;
+            self.dispatch(PlayerCommand::SkipPrev).await;
         }
     }
 
@@ -211,6 +270,7 @@ impl CoreActor {
                 self.load_albums();
                 return self.load_artists();
             }
+            AppCommand::Previous => return self.previous().await,
             AppCommand::OpenLikedSongs => return self.open_liked_songs(),
             AppCommand::LoadHome => return self.load_home(),
             AppCommand::SetSaved { uri, saved } => {
@@ -358,7 +418,6 @@ impl CoreActor {
                 }
             }
             AppCommand::Next => PlayerCommand::SkipNext,
-            AppCommand::Previous => PlayerCommand::SkipPrev,
             AppCommand::Seek { position_ms } => PlayerCommand::Seek {
                 position_ms: clamp_to_duration(position_ms, playback.duration_ms()),
             },
@@ -414,6 +473,7 @@ impl CoreActor {
             | AppCommand::LoadMoreCollection
             | AppCommand::LoadDevices
             | AppCommand::LoadLibrary
+            | AppCommand::Previous
             | AppCommand::OpenLikedSongs
             | AppCommand::LoadHome
             | AppCommand::SetSaved { .. }
@@ -437,6 +497,12 @@ const PLAY_THEN_QUEUE_MAX: usize = 50;
 const QUEUE_ALL_MAX: usize = 100;
 /// URIs one `CheckSaved` asks about (three Web API requests at most).
 const CHECK_SAVED_MAX: usize = 120;
+/// A position this close to the start counts as the start of the track: a
+/// skip from here goes to the track before, well inside the engine's own
+/// window for that.
+const NEAR_START_MS: u64 = 1_000;
+/// How long the second skip of a step back waits for the restart.
+const STEP_BACK_TIMEOUT_MS: u64 = 3_000;
 const NO_API: &str = "the Web API is not available";
 
 // Web API intents. Nothing here waits: a request is queued for the backend
@@ -1761,6 +1827,106 @@ mod tests {
             next_request(&mut requests).await.kind,
             ApiRequestKind::Playlists
         );
+    }
+
+    #[tokio::test]
+    async fn previous_goes_to_the_track_before_in_one_press() {
+        use crate::model::{Queue, QueueItem};
+        let mut h = spawn();
+        // Playing at 24 s (the test clock is pinned at 5 000 ms).
+        h.seed_playing().await;
+        let quiet = |h: &mut Harness| {
+            std::thread::sleep(Duration::from_millis(30));
+            h.player.try_recv().is_err()
+        };
+
+        // Nothing before this track: one skip, which restarts it.
+        h.handle.send(AppCommand::Previous).await;
+        assert_eq!(h.next_player_command().await, PlayerCommand::SkipPrev);
+        assert!(quiet(&mut h));
+
+        // With a track before it: the skip restarts, and once the engine
+        // reports the restart a second skip goes back.
+        let before = Queue {
+            previous: vec![QueueItem {
+                track: Track {
+                    uri: "spotify:track:before".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            upcoming: Vec::new(),
+        };
+        h.events
+            .send(PlayerEvent::QueueChanged(before))
+            .await
+            .unwrap();
+        h.wait_for(|s| !s.queue.previous.is_empty()).await;
+        h.handle.send(AppCommand::Previous).await;
+        assert_eq!(h.next_player_command().await, PlayerCommand::SkipPrev);
+        // An impatient second press does not skip twice.
+        h.handle.send(AppCommand::Previous).await;
+        assert!(quiet(&mut h));
+        let restarted = PositionAnchor {
+            position_ms: 0,
+            timestamp_ms: 5_000,
+            speed: 1.0,
+        };
+        h.events
+            .send(PlayerEvent::PositionSync(restarted))
+            .await
+            .unwrap();
+        assert_eq!(h.next_player_command().await, PlayerCommand::SkipPrev);
+
+        // Now at the start: one skip is enough, and a later position report
+        // does not add another.
+        h.handle.send(AppCommand::Previous).await;
+        assert_eq!(h.next_player_command().await, PlayerCommand::SkipPrev);
+        h.events
+            .send(PlayerEvent::PositionSync(restarted))
+            .await
+            .unwrap();
+        assert!(quiet(&mut h));
+    }
+
+    #[tokio::test]
+    async fn a_step_back_is_given_up_when_the_track_changes_first() {
+        use crate::model::{Queue, QueueItem};
+        let mut h = spawn();
+        h.seed_playing().await;
+        h.events
+            .send(PlayerEvent::QueueChanged(Queue {
+                previous: vec![QueueItem::default()],
+                upcoming: Vec::new(),
+            }))
+            .await
+            .unwrap();
+        h.wait_for(|s| !s.queue.previous.is_empty()).await;
+        h.handle.send(AppCommand::Previous).await;
+        assert_eq!(h.next_player_command().await, PlayerCommand::SkipPrev);
+        // The engine went somewhere else by itself.
+        h.events
+            .send(PlayerEvent::TrackChanged(Box::new(Track {
+                uri: "spotify:track:other".into(),
+                ..Default::default()
+            })))
+            .await
+            .unwrap();
+        // The track change asks for the queue, as always, and nothing more.
+        assert_eq!(
+            h.next_player_command().await,
+            PlayerCommand::GetQueue { limit: 0 }
+        );
+        h.events
+            .send(PlayerEvent::PositionSync(PositionAnchor {
+                position_ms: 0,
+                timestamp_ms: 5_000,
+                speed: 1.0,
+            }))
+            .await
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(h.player.try_recv().is_err());
     }
 
     #[tokio::test]
