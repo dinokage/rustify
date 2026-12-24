@@ -16,7 +16,7 @@ The official Spotify desktop app runs on Electron/Chromium and consumes excessiv
 4. **Quota-resilient local speed:** library metadata, playlists and a search index live in SQLite (FTS5) so everyday browsing spends no Web API quota. This matters more than it used to: Personal-tier quota is counted per developer account, multi-ID catalog calls cost one unit per item, and search returns at most 10 results per request.
 
 ### Non-Goals
-- Public redistribution or app-store release. Soloist binaries must not be redistributed, and serving arbitrary users needs the Business tier.
+- Shipping Soloist, or an app-store release. The source and the project's own binaries are public (GitHub releases, crates.io as `dino-spotify-*`), but Soloist binaries must not be redistributed: every user brings their own Soloist, their own developer app and their own Premium account. Serving arbitrary users from one developer app needs the Business tier.
 - Rebuilding removed algorithmic/editorial surfaces (recommendations, audio features/analysis, related artists, featured playlists, browse categories, new releases, artist top tracks).
 - Anything that needs fields Spotify no longer returns to Personal-tier apps: `popularity` (tracks/albums/artists), artist `followers`, and the user's `email`, `country` and `product`. In particular the app **cannot check for Premium via `/me`**.
 - Real-time PCM DSP / FFT visualizers (Soloist plays straight to the OS audio device and exposes no decoded frames).
