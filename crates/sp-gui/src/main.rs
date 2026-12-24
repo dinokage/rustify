@@ -1,8 +1,5 @@
 //! Desktop UI for spotify-rust: a window over the core's [`AppState`].
 
-// Parts of the shared toolkit are waiting for the pages that will use them.
-#![allow(dead_code)]
-
 mod images;
 mod nav;
 mod now_playing;

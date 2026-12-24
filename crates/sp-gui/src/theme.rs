@@ -23,7 +23,6 @@ pub const WARN: Color32 = Color32::from_rgb(240, 200, 110);
 pub const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 pub const ROW_HEIGHT: f32 = 46.0;
-pub const SIDE_ROW_HEIGHT: f32 = 26.0;
 
 /// `m:ss` (or `h:mm:ss`) from milliseconds.
 pub fn clock(ms: u64) -> String {
@@ -258,14 +257,6 @@ pub fn collection_meta(collection: &Collection) -> String {
     }
 }
 
-pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(BG).strong())
-            .fill(ACCENT)
-            .corner_radius(CornerRadius::same(14)),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub enum Icon {
     Play,
@@ -365,31 +356,37 @@ fn paint_heart(painter: &egui::Painter, rect: Rect, filled: bool, color: Color32
         points.push(pos2(c.x + x * r / 17.0, c.y - y * r / 17.0));
     }
     if filled {
-        // The outline is not convex; fan it from the centre.
-        for pair in points.windows(2) {
-            painter.add(egui::Shape::convex_polygon(
-                vec![c, pair[0], pair[1]],
-                color,
-                Stroke::NONE,
-            ));
+        // The outline is not convex, and thin fans of it draw spikes, so the
+        // inside is two discs and a triangle, each of them convex.
+        let lobe = r * 0.5;
+        for side in [-1.0, 1.0] {
+            painter.circle_filled(pos2(c.x + side * r * 0.47, c.y - r * 0.3), lobe, color);
         }
-    } else {
-        painter.add(egui::Shape::closed_line(points, Stroke::new(1.4, color)));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                pos2(c.x - r * 0.93, c.y - r * 0.08),
+                pos2(c.x + r * 0.93, c.y - r * 0.08),
+                pos2(c.x, c.y + r * 0.95),
+            ],
+            color,
+            Stroke::NONE,
+        ));
     }
+    painter.add(egui::Shape::closed_line(points, Stroke::new(1.4, color)));
 }
 
 /// A heart toggle. `saved` is `None` while it is not known whether the item
-/// is in the library; the heart is then drawn empty and dim. Returns `true`
-/// when it was clicked.
-pub fn heart_button(ui: &mut Ui, saved: Option<bool>, size: f32) -> bool {
+/// is in the library; the heart is then drawn empty and dim. `what` names
+/// the item for screen readers. Returns `true` when it was clicked.
+pub fn heart_button(ui: &mut Ui, saved: Option<bool>, size: f32, what: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let is_saved = saved == Some(true);
     let name = if is_saved {
-        "Remove from your library"
+        format!("Remove {what} from your library")
     } else {
-        "Save to your library"
+        format!("Save {what} to your library")
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     let color = if is_saved {
         ACCENT
     } else if response.hovered() {
@@ -426,7 +423,7 @@ pub fn card(
     width: f32,
     round: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, width + 50.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, width + 44.0), Sense::click());
     response.widget_info(|| {
         let name = if item.detail.is_empty() {
             item.name.clone()

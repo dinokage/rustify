@@ -1,15 +1,9 @@
 //! Lyrics of the playing track.
 
-// The stand-in shares one import list with the other parts of the window.
-#![allow(unused_imports)]
+use eframe::egui::{self, Align, RichText, ScrollArea, Sense, Ui};
+use sp_core::AppCommand;
 
-use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
-};
-use sp_core::{AppCommand, EntityKind, LIKED_SONGS_URI, Load, PlaybackStatus, RepeatMode};
-
-use crate::nav::{Cx, Route, View};
+use crate::nav::{Cx, View};
 use crate::theme::*;
 
 /// What the page remembers between frames.

@@ -21,15 +21,12 @@ fn top_bar(ui: &mut Ui, view: &mut View, cx: &mut Cx<'_>) {
             view.go_forward(cx.out);
         }
         ui.add_space(4.0);
-        for (label, route) in [
-            ("Home", Route::Home),
-            ("Queue", Route::Queue),
-            ("Lyrics", Route::Lyrics),
-        ] {
-            let text = RichText::new(label).size(14.0);
-            if ui.selectable_label(view.route == route, text).clicked() {
-                view.go(route, cx.out);
-            }
+        let home = RichText::new("Home").size(14.0);
+        if ui
+            .selectable_label(view.route == Route::Home, home)
+            .clicked()
+        {
+            view.go(Route::Home, cx.out);
         }
         ui.add_space(10.0);
         pages::search::search_box(ui, view, cx);
@@ -306,7 +303,10 @@ mod tests {
             return;
         }
         for (name, route) in ROUTES {
-            shot(&mut window(route(), sample(), true), name);
+            shot(
+                &mut window(route(), sample(), true),
+                &format!("window_{name}"),
+            );
         }
     }
 }
